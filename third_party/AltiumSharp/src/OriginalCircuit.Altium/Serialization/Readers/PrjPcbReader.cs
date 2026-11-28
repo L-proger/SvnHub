@@ -6,7 +6,9 @@ namespace OriginalCircuit.Altium.Serialization.Readers;
 
 /// <summary>
 /// Reads Altium project (<c>.PrjPcb</c>) files. Unlike the other Altium formats, a project file is a
-/// plain UTF-8 INI-style text document (not an OLE compound file), so this reader operates on text.
+/// plain INI-style text document (not an OLE compound file), so this reader operates on text. It is
+/// UTF-8, normally with a byte-order mark; a file without one that is not valid UTF-8 is read as
+/// Windows-1252 (the ANSI code page), and so is its <c>.PrjPcbStructure</c>.
 /// </summary>
 /// <remarks>
 /// Reading from a path also loads the sibling <c>.PrjPcbStructure</c> file (the compiled logical
@@ -14,8 +16,6 @@ namespace OriginalCircuit.Altium.Serialization.Readers;
 /// </remarks>
 public sealed class PrjPcbReader
 {
-    private static readonly byte[] Utf8Bom = { 0xEF, 0xBB, 0xBF };
-
     private List<AltiumDiagnostic> _diagnostics = new();
 
     /// <summary>
@@ -25,7 +25,7 @@ public sealed class PrjPcbReader
     public async ValueTask<AltiumProject> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        var project = ReadBytes(bytes);
+        var project = ReadBytes(bytes, cancellationToken);
         project.FilePath = Path.GetFullPath(path);
 
         var structurePath = Path.ChangeExtension(path, ".PrjPcbStructure");
@@ -34,7 +34,8 @@ public sealed class PrjPcbReader
             try
             {
                 var structureBytes = await File.ReadAllBytesAsync(structurePath, cancellationToken).ConfigureAwait(false);
-                project.Structure = ProjectStructure.Parse(DecodeText(structureBytes, out _));
+                cancellationToken.ThrowIfCancellationRequested();
+                project.Structure = ProjectStructure.Parse(structureBytes, cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -47,13 +48,40 @@ public sealed class PrjPcbReader
         return project;
     }
 
-    /// <summary>Reads a project from a stream containing <c>.PrjPcb</c> text. The structure file is not loaded.</summary>
-    public AltiumProject Read(Stream stream)
+    /// <summary>
+    /// Reads a project from a stream containing <c>.PrjPcb</c> text. A stream has no sibling files,
+    /// so the <c>.PrjPcbStructure</c> is not loaded; use <see cref="Read(Stream, Stream?)"/> to supply it.
+    /// </summary>
+    public AltiumProject Read(Stream stream) => Read(stream, structureStream: null);
+
+    /// <summary>
+    /// Reads a project from a stream containing <c>.PrjPcb</c> text, as <see cref="Read(Stream)"/>,
+    /// checking <paramref name="cancellationToken"/> while it parses.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public AltiumProject Read(Stream stream, CancellationToken cancellationToken) => Read(stream, structureStream: null, cancellationToken);
+
+    /// <summary>
+    /// Reads a project from a stream containing <c>.PrjPcb</c> text, together with the text of its
+    /// <c>.PrjPcbStructure</c> file (the compiled sheet hierarchy) when <paramref name="structureStream"/>
+    /// is not <c>null</c>. Neither stream is closed.
+    /// </summary>
+    public AltiumProject Read(Stream stream, Stream? structureStream) => Read(stream, structureStream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a project and its structure file from streams, as <see cref="Read(Stream, Stream?)"/>,
+    /// checking <paramref name="cancellationToken"/> while it parses.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public AltiumProject Read(Stream stream, Stream? structureStream, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        return ReadBytes(ms.ToArray());
+        cancellationToken.ThrowIfCancellationRequested();
+        var project = ReadBytes(AltiumEncoding.ReadToEnd(stream, cancellationToken), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (structureStream is not null)
+            project.Structure = ProjectStructure.Parse(structureStream, cancellationToken);
+        return project;
     }
 
     /// <summary>Parses already-decoded <c>.PrjPcb</c> text. A leading UTF-8/UTF-16 BOM character is honoured.</summary>
@@ -63,27 +91,21 @@ public sealed class PrjPcbReader
         var hasBom = text.Length > 0 && text[0] == '﻿';
         if (hasBom)
             text = text[1..];
-        var project = ParseText(text);
+        var project = ParseText(text, CancellationToken.None);
         project.HasByteOrderMark = hasBom;
         return project;
     }
 
-    private AltiumProject ReadBytes(byte[] bytes)
+    private AltiumProject ReadBytes(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
     {
-        var text = DecodeText(bytes, out var hasBom);
-        var project = ParseText(text);
+        var text = AltiumEncoding.DecodeText(bytes, out var hasBom, out var isWindows1252);
+        var project = ParseText(text, cancellationToken);
         project.HasByteOrderMark = hasBom;
+        project.IsWindows1252 = isWindows1252;
         return project;
     }
 
-    private static string DecodeText(byte[] bytes, out bool hasBom)
-    {
-        hasBom = bytes.Length >= 3 && bytes[0] == Utf8Bom[0] && bytes[1] == Utf8Bom[1] && bytes[2] == Utf8Bom[2];
-        var start = hasBom ? 3 : 0;
-        return Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
-    }
-
-    private AltiumProject ParseText(string text)
+    private AltiumProject ParseText(string text, CancellationToken cancellationToken)
     {
         _diagnostics = new List<AltiumDiagnostic>();
         var project = new AltiumProject
@@ -93,9 +115,19 @@ public sealed class PrjPcbReader
         };
 
         ProjectSection? current = null;
-        foreach (var rawLine in text.Split('\n'))
+        var keys = new AltiumEncoding.KeyPool();
+        var lines = 0;
+        // Line by line over the text, so only the section names, keys and values are allocated.
+        for (var start = 0; start <= text.Length;)
         {
-            // Lines were split on '\n'; drop the matching '\r' so both CRLF and LF parse identically.
+            if ((++lines & 0xFFF) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            var end = text.IndexOf('\n', start);
+            if (end < 0)
+                end = text.Length;
+            var rawLine = text.AsSpan(start, end - start);
+            start = end + 1;
+            // Lines are split on '\n'; drop the matching '\r' so both CRLF and LF parse identically.
             var line = rawLine.Length > 0 && rawLine[^1] == '\r' ? rawLine[..^1] : rawLine;
 
             if (line.Length == 0)
@@ -103,7 +135,7 @@ public sealed class PrjPcbReader
 
             if (line[0] == '[' && line[^1] == ']')
             {
-                current = new ProjectSection(line[1..^1]);
+                current = new ProjectSection(line[1..^1].ToString());
                 project.Sections.Add(current);
                 continue;
             }
@@ -119,9 +151,9 @@ public sealed class PrjPcbReader
 
             var eq = line.IndexOf('=');
             if (eq < 0)
-                current.Entries.Add(new KeyValuePair<string, string>(line, string.Empty));
+                current.Entries.Add(new KeyValuePair<string, string>(line.ToString(), string.Empty));
             else
-                current.Entries.Add(new KeyValuePair<string, string>(line[..eq], line[(eq + 1)..]));
+                current.Entries.Add(new KeyValuePair<string, string>(keys.Get(line[..eq]), line[(eq + 1)..].ToString()));
         }
 
         project.Diagnostics = _diagnostics;

@@ -175,8 +175,29 @@ public sealed class PcbPad : IPcbPad
 
     /// <summary>
     /// Power plane connection style (Altium TPlaneConnectStyle: 0=Relief, 1=Direct, 2=No Connect).
+    /// For strongly-typed access use <see cref="PowerPlaneConnection"/>; to test whether thermal
+    /// relief is in effect use <see cref="IsReliefEnabled"/>.
     /// </summary>
     public int PowerPlaneConnectStyle { get; set; }
+
+    /// <summary>
+    /// Strongly-typed view over <see cref="PowerPlaneConnectStyle"/>: how this pad connects to an
+    /// internal power/ground plane (thermal relief, direct/solid, or no connect).
+    /// </summary>
+    public PlaneConnectStyle PowerPlaneConnection
+    {
+        get => (PlaneConnectStyle)PowerPlaneConnectStyle;
+        set => PowerPlaneConnectStyle = (int)value;
+    }
+
+    /// <summary>
+    /// Whether thermal relief is enabled for this pad's plane connection, i.e. whether
+    /// <see cref="PowerPlaneConnection"/> is <see cref="PlaneConnectStyle.Relief"/>. When true, the
+    /// relief geometry (<see cref="ReliefConductorWidth"/>, <see cref="ReliefEntries"/>,
+    /// <see cref="ReliefAirGap"/> and <see cref="PowerPlaneReliefExpansion"/>) applies; when false the
+    /// pad is a direct/solid connection or not connected to the plane.
+    /// </summary>
+    public bool IsReliefEnabled => PowerPlaneConnectStyle == (int)PlaneConnectStyle.Relief;
 
     /// <summary>
     /// Width of thermal relief conductors.
@@ -279,9 +300,10 @@ public sealed class PcbPad : IPcbPad
     public int UnionIndex { get; set; }
 
     /// <summary>
-    /// Whether this is a free primitive.
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this is an electrical primitive.
@@ -703,6 +725,26 @@ public sealed class PcbPad : IPcbPad
     }
 
     /// <summary>
+    /// Moves this pad by the given offset, shifting its <see cref="Location"/>. Net assignment,
+    /// size, shape and ownership are unchanged.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy) => Location = Location.Offset(dx, dy);
+
+    /// <summary>
+    /// Rotates this pad counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>,
+    /// moving its <see cref="Location"/> and spinning its own <see cref="Rotation"/>.
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot)
+    {
+        Location = Location.RotateAround(pivot, degrees);
+        Rotation = PcbRotation.Normalize360(Rotation + degrees);
+    }
+
+    /// <summary>
     /// Creates a fluent builder for a new pad.
     /// </summary>
     public static PadBuilder Create(string? designator = null) => new(designator);
@@ -852,6 +894,15 @@ public sealed class PadBuilder
     public PadBuilder Layer(int layer)
     {
         _pad.Layer = layer;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how the pad connects to internal power/ground planes (thermal relief, direct or no connect).
+    /// </summary>
+    public PadBuilder PowerPlaneConnection(PlaneConnectStyle style)
+    {
+        _pad.PowerPlaneConnection = style;
         return this;
     }
 

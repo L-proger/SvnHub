@@ -11,6 +11,8 @@ public sealed class SchBlanket
     private readonly List<CoordPoint> _vertices = new();
     private readonly List<SchParameter> _parameters = new();
 
+    internal bool StoredInAdditionalStream { get; set; }
+
     /// <summary>
     /// Vertices defining the blanket boundary.
     /// </summary>

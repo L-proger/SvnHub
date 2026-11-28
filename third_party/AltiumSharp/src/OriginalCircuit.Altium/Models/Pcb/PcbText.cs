@@ -380,9 +380,10 @@ public sealed class PcbText : IPcbText
     public int UnionIndex { get; set; }
 
     /// <summary>
-    /// Whether this is a free primitive.
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this is an electrical primitive.
@@ -688,6 +689,33 @@ public sealed class PcbText : IPcbText
                 Location.X + Coord.FromRaw(minX), Location.Y + Coord.FromRaw(minY),
                 Location.X + Coord.FromRaw(maxX), Location.Y + Coord.FromRaw(maxY));
         }
+    }
+
+    /// <summary>
+    /// Moves this text by the given offset, shifting its <see cref="Location"/> and snap point.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy)
+    {
+        Location = Location.Offset(dx, dy);
+        SnapPointX += dx;
+        SnapPointY += dy;
+    }
+
+    /// <summary>
+    /// Rotates this text counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>,
+    /// moving its <see cref="Location"/> and snap point and spinning its own <see cref="Rotation"/>.
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot)
+    {
+        Location = Location.RotateAround(pivot, degrees);
+        var snap = new CoordPoint(SnapPointX, SnapPointY).RotateAround(pivot, degrees);
+        SnapPointX = snap.X;
+        SnapPointY = snap.Y;
+        Rotation = PcbRotation.Normalize360(Rotation + degrees);
     }
 
     /// <summary>

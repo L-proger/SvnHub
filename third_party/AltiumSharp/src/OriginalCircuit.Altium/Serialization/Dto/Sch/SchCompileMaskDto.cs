@@ -9,6 +9,9 @@ namespace OriginalCircuit.Altium.Serialization.Dto.Sch;
 [AltiumRecord("211")]
 internal sealed partial record SchCompileMaskDto
 {
+    [AltiumParameter("COLLAPSED")]
+    public bool IsCollapsed { get; init; }
+
     [AltiumParameter("OWNERINDEX")]
     public int OwnerIndex { get; init; } = -1;
 

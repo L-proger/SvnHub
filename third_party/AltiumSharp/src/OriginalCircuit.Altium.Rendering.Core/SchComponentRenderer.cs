@@ -1,3 +1,4 @@
+using OriginalCircuit.Altium.Connectivity;
 using OriginalCircuit.Altium.Models;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Eda.Enums;
@@ -17,6 +18,10 @@ public sealed class SchComponentRenderer
 {
     private readonly CoordTransform _transform;
     private SchComponent? _currentComponent;
+    private string? _projectFileName;
+
+    // True while drawing a component instance placed on a sheet (vs. a bare library-symbol preview).
+    private bool _renderingPlacedInstance;
 
     // Document-level context used to resolve title-block special strings (=Title, =Revision, …).
     private IReadOnlyDictionary<string, string>? _documentParameters;
@@ -38,12 +43,12 @@ public sealed class SchComponentRenderer
     public string? DocumentFullPath { get; set; }
 
     private const double DefaultLineWidth = 1.0;
+    private static readonly Coord HairlineWidth = Coord.FromMils(1);
+    private static readonly Coord ElectricalStrokeWidth = Coord.FromMils(10);
+    private static readonly Coord AutoJunctionDiameter = Coord.FromMils(40);
     private const double DefaultFontSize = 10.0;
-    // Schematic font sizes are point sizes. Empirically Altium renders a "size N" schematic font
-    // at roughly N*10 mils tall (≈ one 100-mil grid for the default size 10), consistent with
-    // altium_monkey's point→pixel factor. This keeps text proportional and readable at any zoom.
+    // One stored size unit specifies a 10-mil font cell on the sheet.
     private const double PointToMils = 10.0;
-    private const uint DefaultPinColor = ColorHelper.DarkBlue;
     private const uint DefaultWireColor = ColorHelper.DarkBlue;
     private const uint DefaultJunctionColor = ColorHelper.Navy;
     private const uint DefaultBusColor = ColorHelper.Navy;
@@ -59,18 +64,24 @@ public sealed class SchComponentRenderer
     /// correct family, point size and style instead of the Arial-10 fallback.
     /// </summary>
     /// <param name="fonts">Font definitions from the schematic header (1-based FontId order).</param>
-    public void SetFonts(IReadOnlyList<SchFontDefinition>? fonts)
+    public void SetFonts(IReadOnlyList<SchFontDefinition>? fonts) => SetFonts(fonts, null);
+
+    /// <summary>Loads the font table and resolves each face's rendering metrics once per sheet.</summary>
+    /// <param name="fonts">Font definitions in 1-based FontId order.</param>
+    /// <param name="getEmScale">Resolves the em-to-cell height ratio of the rendered font face.</param>
+    public void SetFonts(IReadOnlyList<SchFontDefinition>? fonts, Func<SchFontInfo, double>? getEmScale)
     {
-        if (fonts == null || fonts.Count == 0)
+        if (fonts is not { Count: > 0 })
         {
-            Fonts = null;
+            Fonts = getEmScale is null ? null : [WithMetrics(new SchFontInfo("Arial", DefaultFontSize, false, false))];
             return;
         }
 
-        var list = new List<SchFontInfo>(fonts.Count);
-        foreach (var f in fonts)
-            list.Add(new SchFontInfo(string.IsNullOrWhiteSpace(f.Name) ? "Arial" : f.Name, f.Size, f.Bold, f.Italic));
-        Fonts = list;
+        Fonts = fonts.Select(f => WithMetrics(new SchFontInfo(
+            string.IsNullOrWhiteSpace(f.Name) ? "Arial" : f.Name, f.Size, f.Bold, f.Italic))).ToArray();
+
+        SchFontInfo WithMetrics(SchFontInfo font) =>
+            getEmScale is null ? font : font with { EmScale = getEmScale(font) };
     }
 
     /// <summary>
@@ -108,21 +119,7 @@ public sealed class SchComponentRenderer
         _currentComponent = component;
         try
         {
-            // Back layer: images, filled shapes
-            foreach (var image in component.Images.Cast<SchImage>())
-                if (IsPartVisible(image)) RenderImage(context, image);
-            foreach (var polygon in component.Polygons.Cast<SchPolygon>())
-                if (IsPartVisible(polygon)) RenderPolygon(context, polygon);
-            foreach (var rect in component.Rectangles.Cast<SchRectangle>())
-                if (IsPartVisible(rect)) RenderRectangle(context, rect);
-            foreach (var roundedRect in component.RoundedRectangles.Cast<SchRoundedRectangle>())
-                if (IsPartVisible(roundedRect)) RenderRoundedRectangle(context, roundedRect);
-            foreach (var ellipse in component.Ellipses.Cast<SchEllipse>())
-                if (IsPartVisible(ellipse)) RenderEllipse(context, ellipse);
-            foreach (var pie in component.Pies.Cast<SchPie>())
-                if (IsPartVisible(pie)) RenderPie(context, pie);
-            foreach (var textFrame in component.TextFrames.Cast<SchTextFrame>())
-                if (IsPartVisible(textFrame)) RenderTextFrame(context, textFrame);
+            RenderComponentBody(component, context);
 
             // Lines and curves
             foreach (var line in component.Lines.Cast<SchLine>())
@@ -166,6 +163,31 @@ public sealed class SchComponentRenderer
 
     // ── Pin ─────────────────────────────────────────────────────────
 
+    private void RenderComponentBody(SchComponent component, IRenderContext context)
+    {
+        // IndexInSheet orders overlapping body graphics across primitive types.
+        // Stable sorting preserves the previous paint order for symbols without indices.
+        IPrimitive[] shapes =
+        [
+            ..component.Images, ..component.Polygons, ..component.Rectangles,
+            ..component.RoundedRectangles, ..component.Ellipses, ..component.Pies, ..component.TextFrames
+        ];
+        foreach (var shape in shapes.Where(IsPartVisible).OrderBy(shape => shape switch
+        {
+            SchImage image => image.IndexInSheet,
+            SchPolygon polygon => polygon.IndexInSheet,
+            SchRectangle rect => rect.IndexInSheet,
+            SchRoundedRectangle rounded => rounded.IndexInSheet,
+            SchEllipse ellipse => ellipse.IndexInSheet,
+            SchPie pie => pie.IndexInSheet,
+            SchTextFrame frame => frame.IndexInSheet,
+            _ => 0
+        }))
+        {
+            RenderGraphic(context, shape);
+        }
+    }
+
     /// <summary>
     /// Renders a schematic pin, including its line, electrical type symbol, name, and designator.
     /// </summary>
@@ -175,9 +197,9 @@ public sealed class SchComponentRenderer
 
         var (sx, sy) = _transform.WorldToScreen(pin.Location.X, pin.Location.Y);
         var pinLength = _transform.ScaleValue(pin.Length);
-        var color = pin.Color != 0 ? ColorHelper.BgrToArgb(pin.Color) : DefaultPinColor;
+        var color = GetArgbColor(pin.Color);
 
-        // Pin line goes from Location (connection point) toward the component body
+        // Location is at the component body. The pin extends out to the connection point.
         double ex = sx, ey = sy;
         switch (pin.Orientation)
         {
@@ -187,179 +209,99 @@ public sealed class SchComponentRenderer
             case PinOrientation.Down:  ey = sy + pinLength; break;
         }
 
-        context.DrawLine(sx, sy, ex, ey, color, DefaultLineWidth);
+        context.DrawLine(sx, sy, ex, ey, color, _transform.ScaleValue(ElectricalStrokeWidth));
 
-        // Draw electrical type symbol at connection end
+        // The electrical direction arrows sit on the lead next to the component body.
         RenderPinElectricalSymbol(context, pin.ElectricalType, sx, sy, pin.Orientation, color);
 
-        // Pin name — drawn INSIDE the component body, just past the body end (sx,sy) and opposite
-        // the connection end (ex,ey). In Altium only the pin NUMBER sits outside on the stub.
-        if (pin.ShowName && !string.IsNullOrEmpty(pin.Name))
+        if (!pin.ShowName && !pin.ShowDesignator) return;
+
+        // Lay out text from the body end of the lead. Vertical labels read bottom to top
+        // on both sides of the component. In this frame a positive X points right or up.
+        var outward = pin.Orientation is PinOrientation.Right or PinOrientation.Up ? 1 : -1;
+        context.SaveState();
+        try
         {
-            var displayText = FixTextEncoding(OverlineHelper.GetDisplayText(pin.Name));
-            var font = GetFont(0); // Pin names use default font
-            var fontSize = GetFontSize(0);
-            double nameOffset = Math.Max(2.0, fontSize * 0.3);
-            var segments = OverlineHelper.Parse(pin.Name);
-            bool hasOverline = segments.Any(s => s.HasOverline);
+            context.Translate(sx, sy);
+            if (pin.Orientation is PinOrientation.Up or PinOrientation.Down)
+                context.Rotate(-90);
 
-            var options = new TextRenderOptions
+            if (pin.ShowName && !string.IsNullOrEmpty(pin.Name))
             {
-                FontFamily = font.FontName,
-                Bold = font.Bold,
-                Italic = font.Italic,
-                VerticalAlignment = TextVAlign.Middle
-            };
+                var customFont = pin.NameFontMode == 1;
+                var fontId = customFont ? pin.NameCustomFontId : 0;
+                var font = GetFont(fontId);
+                var fontSize = GetFontSize(fontId);
+                var nameColor = customFont ? GetArgbColor(pin.NameCustomColor) : color;
+                var margin = pin.NamePositionMode == 1 ? pin.NameCustomPositionMargin : 5;
+                var x = -outward * _transform.ScaleValue(Coord.FromMils(10.0 * margin));
+                var options = new TextRenderOptions
+                {
+                    FontFamily = font.FontName,
+                    Bold = font.Bold,
+                    Italic = font.Italic,
+                    HorizontalAlignment = outward > 0 ? TextHAlign.Right : TextHAlign.Left,
+                    VerticalAlignment = TextVAlign.Middle
+                };
+                var name = FixTextEncoding(pin.Name);
+                context.DrawText(OverlineHelper.GetDisplayText(name), x, 0, fontSize, nameColor,
+                    options with { Overlines = OverlineHelper.GetRanges(name) });
+            }
 
-            switch (pin.Orientation)
+            if (pin.ShowDesignator && !string.IsNullOrEmpty(pin.Designator))
             {
-                case PinOrientation.Left:
+                var customFont = pin.DesignatorFontMode == 1;
+                var fontId = customFont ? pin.DesignatorCustomFontId : 0;
+                var font = GetFont(fontId);
+                var numberColor = customFont ? GetArgbColor(pin.DesignatorCustomColor) : color;
+                var margin = pin.DesignatorPositionMode == 1 ? pin.DesignatorCustomPositionMargin : 8;
+                var x = outward * _transform.ScaleValue(Coord.FromMils(10.0 * margin));
+                var y = -_transform.ScaleValue(Coord.FromMils(20));
+                context.DrawText(pin.Designator, x, y, GetFontSize(fontId), numberColor, new TextRenderOptions
                 {
-                    // Body is to the right; name starts just inside the left edge.
-                    var opt = options with { HorizontalAlignment = TextHAlign.Left };
-                    var nx = sx + nameOffset;
-                    context.DrawText(displayText, nx, sy, fontSize, color, opt);
-                    if (hasOverline) RenderOverlines(context, segments, nx, sy, fontSize, color, opt);
-                    break;
-                }
-                case PinOrientation.Up:
-                {
-                    // Vertical pin; body is below — rotate the name and run it into the body.
-                    context.SaveState();
-                    context.Translate(sx, sy + nameOffset);
-                    context.Rotate(90);
-                    context.DrawText(displayText, 0, 0, fontSize, color,
-                        options with { HorizontalAlignment = TextHAlign.Left });
-                    context.RestoreState();
-                    break;
-                }
-                case PinOrientation.Down:
-                {
-                    // Vertical pin; body is above — rotate the name and run it into the body.
-                    context.SaveState();
-                    context.Translate(sx, sy - nameOffset);
-                    context.Rotate(-90);
-                    context.DrawText(displayText, 0, 0, fontSize, color,
-                        options with { HorizontalAlignment = TextHAlign.Left });
-                    context.RestoreState();
-                    break;
-                }
-                default: // Right
-                {
-                    // Body is to the left; name ends just inside the right edge (right-aligned).
-                    var opt = options with { HorizontalAlignment = TextHAlign.Right };
-                    var nx = sx - nameOffset;
-                    context.DrawText(displayText, nx, sy, fontSize, color, opt);
-                    if (hasOverline)
-                    {
-                        var w = context.MeasureText(displayText, fontSize, opt).Width;
-                        RenderOverlines(context, segments, nx - w, sy, fontSize, color, opt);
-                    }
-                    break;
-                }
+                    FontFamily = font.FontName,
+                    Bold = font.Bold,
+                    Italic = font.Italic,
+                    HorizontalAlignment = outward > 0 ? TextHAlign.Left : TextHAlign.Right,
+                    VerticalAlignment = TextVAlign.Baseline
+                });
             }
         }
-
-        // Pin designator (the pin NUMBER) sits on the stub just above/beside the pin line, centered
-        // along it. It's drawn smaller than the pin name and close to its own line, so on tight pitch
-        // (e.g. 100-mil) it stays within the gap instead of riding up into the pin above.
-        if (pin.ShowDesignator && !string.IsNullOrEmpty(pin.Designator))
+        finally
         {
-            double desigX, desigY;
-            double fontSize = GetFontSize(0) * 0.66;
-            double desigOffset = Math.Max(1.5, fontSize * 0.18);
-
-            switch (pin.Orientation)
-            {
-                case PinOrientation.Right:
-                case PinOrientation.Left:
-                    desigX = (sx + ex) / 2;
-                    desigY = sy - desigOffset;
-                    context.DrawText(pin.Designator, desigX, desigY, fontSize, color,
-                        new TextRenderOptions { HorizontalAlignment = TextHAlign.Center, VerticalAlignment = TextVAlign.Bottom });
-                    break;
-                default: // Up or Down
-                    desigX = sx + desigOffset;
-                    desigY = (sy + ey) / 2;
-                    context.DrawText(pin.Designator, desigX, desigY, fontSize, color,
-                        new TextRenderOptions { HorizontalAlignment = TextHAlign.Left, VerticalAlignment = TextVAlign.Middle });
-                    break;
-            }
+            context.RestoreState();
         }
     }
 
     private void RenderPinElectricalSymbol(IRenderContext context, PinElectricalType type,
         double x, double y, PinOrientation orientation, uint color)
     {
-        if (type != PinElectricalType.Input &&
-            type != PinElectricalType.Output &&
-            type != PinElectricalType.InputOutput)
-            return; // V1 only renders arrows for Input/Output/InputOutput
+        if (type is not (PinElectricalType.Input or PinElectricalType.Output or PinElectricalType.InputOutput))
+            return;
 
-        // V1 arrow dimensions in Coord units: 60 mil wide, 20 mil tall (per wing)
-        // Triangle: tip at origin, base at (arrowWidth, ±arrowHeight)
-        var arrowW = _transform.ScaleValue(Coord.FromMils(60));
-        var arrowH = _transform.ScaleValue(Coord.FromMils(20));
-        var arrowGap = _transform.ScaleValue(Coord.FromMils(70));
+        var length = _transform.ScaleValue(Coord.FromMils(60));
+        var halfHeight = _transform.ScaleValue(Coord.FromMils(20));
+        var outline = _transform.ScaleValue(HairlineWidth);
 
-        // Determine direction multiplier based on orientation and pin direction
-        // V1 uses "direction" = 1 normally, -1 when flipped; pin orientation maps to rotation.
-        // In V2, orientation directly tells us which way the pin extends.
-        // The arrow tip is at the connection point (x, y), pointing toward the component body.
-        int dir = orientation switch
+        // Local +X runs from the body to the free end of the pin.
+        context.SaveState();
+        context.Translate(x, y);
+        context.Rotate(-90 * (int)orientation);
+        if (type is PinElectricalType.Input or PinElectricalType.InputOutput)
+            DrawArrow(0, length);
+        if (type is PinElectricalType.Output or PinElectricalType.InputOutput)
         {
-            PinOrientation.Right => 1,  // pin goes right, arrow points right (toward body)
-            PinOrientation.Left => -1,  // pin goes left, arrow points left
-            _ => 1
-        };
-
-        bool isVertical = orientation == PinOrientation.Up || orientation == PinOrientation.Down;
-        int vdir = orientation switch
-        {
-            PinOrientation.Up => -1,    // screen Y is inverted
-            PinOrientation.Down => 1,
-            _ => 1
-        };
-
-        // Build the base input arrow triangle (tip at origin, pointing in pin direction)
-        double[] axs, ays;
-
-        if (type == PinElectricalType.Input || type == PinElectricalType.InputOutput)
-        {
-            if (!isVertical)
-            {
-                axs = new[] { x, x + arrowW * dir, x + arrowW * dir };
-                ays = new[] { y, y - arrowH, y + arrowH };
-            }
-            else
-            {
-                axs = new[] { x, x - arrowH, x + arrowH };
-                ays = new[] { y, y + arrowW * vdir, y + arrowW * vdir };
-            }
-            context.FillPolygon(axs, ays, 0xFFFFFFFF); // white fill
-            context.DrawPolygon(axs, ays, color, 1);
+            var baseX = type == PinElectricalType.InputOutput ? length + _transform.ScaleValue(Coord.FromMils(10)) : 0;
+            DrawArrow(baseX + length, baseX);
         }
+        context.RestoreState();
 
-        if (type == PinElectricalType.Output || type == PinElectricalType.InputOutput)
+        void DrawArrow(double tipX, double baseX)
         {
-            // Output arrow: rotated 180° from input, offset so it sits at the base of the input arrow
-            double offset = (type == PinElectricalType.InputOutput) ? arrowGap : 0;
-
-            if (!isVertical)
-            {
-                // Output arrow tip points away from the body (opposite direction)
-                var baseX = x + offset * dir;
-                axs = new[] { baseX, baseX - arrowW * dir, baseX - arrowW * dir };
-                ays = new[] { y, y - arrowH, y + arrowH };
-            }
-            else
-            {
-                var baseY = y + offset * vdir;
-                axs = new[] { x, x - arrowH, x + arrowH };
-                ays = new[] { baseY, baseY - arrowW * vdir, baseY - arrowW * vdir };
-            }
-            context.FillPolygon(axs, ays, 0xFFFFFFFF); // white fill
-            context.DrawPolygon(axs, ays, color, 1);
+            ReadOnlySpan<double> xs = [tipX, baseX, baseX];
+            ReadOnlySpan<double> ys = [0, -halfHeight, halfHeight];
+            context.FillPolygon(xs, ys, 0xFFFFFFFF);
+            context.DrawPolygon(xs, ys, color, outline);
         }
     }
 
@@ -374,8 +316,7 @@ public sealed class SchComponentRenderer
         var (x2, y2) = _transform.WorldToScreen(line.End.X, line.End.Y);
 
         var color = GetArgbColor(line.Color);
-        var lineWidth = _transform.ScaleValue(line.Width);
-        if (lineWidth < DefaultLineWidth) lineWidth = DefaultLineWidth;
+        var lineWidth = ScaleStrokeWidth(line.Width);
         var style = MapSchLineStyle(line.LineStyle);
 
         context.DrawLine(x1, y1, x2, y2, color, lineWidth, style);
@@ -397,12 +338,11 @@ public sealed class SchComponentRenderer
         var h = Math.Abs(y2 - y1);
 
         var borderColor = GetArgbColor(rect.Color);
-        var lineWidth = _transform.ScaleValue(rect.LineWidth);
-        if (lineWidth < DefaultLineWidth) lineWidth = DefaultLineWidth;
+        var lineWidth = GetRectangleLineWidth(rect.LineWidth, rect.IsFilled);
 
-        if (rect.IsFilled && !rect.IsTransparent)
+        if (rect.IsFilled)
         {
-            var fillColor = ColorHelper.BgrToArgb(rect.FillColor);
+            var fillColor = GetShapeFillColor(rect.FillColor, rect.IsTransparent);
             context.FillRectangle(x, y, w, h, fillColor);
         }
 
@@ -419,7 +359,7 @@ public sealed class SchComponentRenderer
         var (cx, cy) = _transform.WorldToScreen(arc.Center.X, arc.Center.Y);
         var r = _transform.ScaleValue(arc.Radius);
         var color = GetArgbColor(arc.Color);
-        var lineWidth = _transform.MapLineWidthEnum(arc.LineWidth);
+        var lineWidth = ScaleStrokeWidth(arc.Width);
 
         var sweep = ComputeSweep(arc.StartAngle, arc.EndAngle);
 
@@ -441,12 +381,13 @@ public sealed class SchComponentRenderer
     /// </summary>
     public void RenderWire(IRenderContext context, SchWire wire)
     {
-        if (wire.Vertices.Count < 2) return;
-
         var color = wire.Color != 0 ? ColorHelper.BgrToArgb(wire.Color) : DefaultWireColor;
-        var lineWidth = _transform.MapLineWidthEnum(wire.LineWidth);
-        var style = MapSchLineStyleEnum(wire.LineStyle);
+        DrawWireStroke(context, wire, color, ScaleStrokeWidth(wire.Width), MapSchLineStyleEnum(wire.LineStyle));
+    }
 
+    private void DrawWireStroke(IRenderContext context, SchWire wire, uint color, double lineWidth, LineStyle style)
+    {
+        if (wire.Vertices.Count < 2) return;
         var xs = new double[wire.Vertices.Count];
         var ys = new double[wire.Vertices.Count];
         for (int i = 0; i < wire.Vertices.Count; i++)
@@ -465,7 +406,7 @@ public sealed class SchComponentRenderer
         if (polyline.Vertices.Count < 2) return;
 
         var color = GetArgbColor(polyline.Color);
-        var lineWidth = _transform.MapLineWidthEnum(polyline.LineWidth);
+        var lineWidth = ScaleStrokeWidth(polyline.Width);
         var style = MapSchLineStyleEnum(polyline.LineStyle);
 
         var xs = new double[polyline.Vertices.Count];
@@ -548,16 +489,16 @@ public sealed class SchComponentRenderer
         if (polygon.Vertices.Count < 3) return;
 
         var borderColor = GetArgbColor(polygon.Color);
-        var lineWidth = _transform.MapLineWidthEnum(polygon.LineWidth);
+        var lineWidth = GetShapeLineWidth(polygon.LineWidth, polygon.IsFilled);
 
         var xs = new double[polygon.Vertices.Count];
         var ys = new double[polygon.Vertices.Count];
         for (int i = 0; i < polygon.Vertices.Count; i++)
             (xs[i], ys[i]) = _transform.WorldToScreen(polygon.Vertices[i].X, polygon.Vertices[i].Y);
 
-        if (polygon.IsFilled && !polygon.IsTransparent)
+        if (polygon.IsFilled)
         {
-            var fillColor = ColorHelper.BgrToArgb(polygon.FillColor);
+            var fillColor = GetShapeFillColor(polygon.FillColor, polygon.IsTransparent);
             context.FillPolygon(xs, ys, fillColor);
         }
 
@@ -567,24 +508,35 @@ public sealed class SchComponentRenderer
     // ── Bezier ──────────────────────────────────────────────────────
 
     /// <summary>
-    /// Renders a schematic bezier curve from its cubic control points.
+    /// Renders cubic segments and any shorter final segment.
     /// </summary>
     public void RenderBezier(IRenderContext context, SchBezier bezier)
     {
-        if (bezier.ControlPoints.Count < 4) return;
-
+        var points = bezier.ControlPoints;
         var color = GetArgbColor(bezier.Color);
-        var lineWidth = _transform.MapLineWidthEnum(bezier.LineWidth);
+        var lineWidth = ScaleStrokeWidth(bezier.Width);
 
-        // Draw native bezier curves for each cubic segment
-        for (int i = 0; i + 3 < bezier.ControlPoints.Count; i += 3)
+        for (int i = 0; i + 1 < points.Count; i += 3)
         {
-            var (p0x, p0y) = _transform.WorldToScreen(bezier.ControlPoints[i].X, bezier.ControlPoints[i].Y);
-            var (p1x, p1y) = _transform.WorldToScreen(bezier.ControlPoints[i + 1].X, bezier.ControlPoints[i + 1].Y);
-            var (p2x, p2y) = _transform.WorldToScreen(bezier.ControlPoints[i + 2].X, bezier.ControlPoints[i + 2].Y);
-            var (p3x, p3y) = _transform.WorldToScreen(bezier.ControlPoints[i + 3].X, bezier.ControlPoints[i + 3].Y);
+            var (x0, y0) = _transform.WorldToScreen(points[i]);
+            var (x1, y1) = _transform.WorldToScreen(points[i + 1]);
+            if (i + 2 == points.Count)
+            {
+                context.DrawLine(x0, y0, x1, y1, color, lineWidth);
+                break;
+            }
 
-            context.DrawBezier(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, color, lineWidth);
+            var (x2, y2) = _transform.WorldToScreen(points[i + 2]);
+            if (i + 3 == points.Count)
+            {
+                // Degree-elevate the quadratic to the equivalent cubic for the drawing context.
+                context.DrawBezier(x0, y0, (x0 + 2 * x1) / 3, (y0 + 2 * y1) / 3,
+                    (x2 + 2 * x1) / 3, (y2 + 2 * y1) / 3, x2, y2, color, lineWidth);
+                break;
+            }
+
+            var (x3, y3) = _transform.WorldToScreen(points[i + 3]);
+            context.DrawBezier(x0, y0, x1, y1, x2, y2, x3, y3, color, lineWidth);
         }
     }
 
@@ -595,15 +547,17 @@ public sealed class SchComponentRenderer
     /// </summary>
     public void RenderEllipse(IRenderContext context, SchEllipse ellipse)
     {
+        if (ellipse.RadiusX <= Coord.Zero || ellipse.RadiusY <= Coord.Zero) return;
+
         var (cx, cy) = _transform.WorldToScreen(ellipse.Center.X, ellipse.Center.Y);
         var rx = _transform.ScaleValue(ellipse.RadiusX);
         var ry = _transform.ScaleValue(ellipse.RadiusY);
         var borderColor = GetArgbColor(ellipse.Color);
         var lineWidth = _transform.MapLineWidthEnum(ellipse.LineWidth);
 
-        if (ellipse.IsFilled && !ellipse.IsTransparent)
+        if (ellipse.IsFilled)
         {
-            var fillColor = ColorHelper.BgrToArgb(ellipse.FillColor);
+            var fillColor = GetShapeFillColor(ellipse.FillColor, ellipse.IsTransparent);
             context.FillEllipse(cx, cy, rx, ry, fillColor);
         }
 
@@ -626,14 +580,14 @@ public sealed class SchComponentRenderer
         var h = Math.Abs(y2 - y1);
 
         var borderColor = GetArgbColor(roundedRect.Color);
-        var lineWidth = _transform.MapLineWidthEnum(roundedRect.LineWidth);
+        var lineWidth = GetRectangleLineWidth(roundedRect.StrokeWidth, roundedRect.IsFilled);
 
         var crx = _transform.ScaleValue(roundedRect.CornerRadiusX);
         var cry = _transform.ScaleValue(roundedRect.CornerRadiusY);
 
-        if (roundedRect.IsFilled && !roundedRect.IsTransparent)
+        if (roundedRect.IsFilled)
         {
-            var fillColor = ColorHelper.BgrToArgb(roundedRect.FillColor);
+            var fillColor = GetShapeFillColor(roundedRect.FillColor, roundedRect.IsTransparent);
             if (crx > 0 || cry > 0)
                 context.FillRoundedRectangle(x, y, w, h, Math.Min(crx, cry), fillColor);
             else
@@ -680,7 +634,7 @@ public sealed class SchComponentRenderer
         var rx = _transform.ScaleValue(arc.PrimaryRadius);
         var ry = _transform.ScaleValue(arc.SecondaryRadius);
         var color = GetArgbColor(arc.Color);
-        var lineWidth = Math.Max(_transform.ScaleValue(arc.LineWidth), DefaultLineWidth);
+        var lineWidth = ScaleStrokeWidth(arc.LineWidth);
 
         var sweep = ComputeSweep(arc.StartAngle, arc.EndAngle);
 
@@ -751,7 +705,7 @@ public sealed class SchComponentRenderer
 
         if (!string.IsNullOrEmpty(textFrame.Text))
         {
-            var frameText = FixTextEncoding(textFrame.Text);
+            var frameText = textFrame.Text;
             var textColor = ColorHelper.BgrToArgb(textFrame.TextColor);
             var font = GetFont(textFrame.FontId);
             var fontSize = GetFontSize(textFrame.FontId);
@@ -948,11 +902,13 @@ public sealed class SchComponentRenderer
     public void RenderJunction(IRenderContext context, SchJunction junction)
     {
         var (sx, sy) = _transform.WorldToScreen(junction.Location.X, junction.Location.Y);
-        var color = junction.Color != 0 ? ColorHelper.BgrToArgb(junction.Color) : DefaultJunctionColor;
-        var size = _transform.ScaleValue(junction.Size);
-        if (size < 2.0) size = 2.0;
-
-        context.FillEllipse(sx, sy, size / 2, size / 2, color);
+        // Altium displays generated junctions using its editor preferences. Their records have no sheet index.
+        var automatic = junction.IndexInSheet == -1;
+        var color = automatic || junction.Color == 0 ? DefaultJunctionColor : ColorHelper.BgrToArgb(junction.Color);
+        var diameter = automatic
+            ? _transform.ScaleValue(AutoJunctionDiameter)
+            : Math.Max(2.0, _transform.ScaleValue(junction.Size));
+        context.FillEllipse(sx, sy, diameter / 2, diameter / 2, color);
     }
 
     // ── Net Label ───────────────────────────────────────────────────
@@ -1008,7 +964,7 @@ public sealed class SchComponentRenderer
         // World-scaled sizes so the port tracks the drawing instead of being fixed pixels.
         var symbolSize = _transform.ScaleValue(Coord.FromMils(50));
         if (symbolSize < 4) symbolSize = 4;
-        var symbolLineWidth = Math.Max(1.0, _transform.ScaleValue(Coord.FromMils(6)));
+        var symbolLineWidth = _transform.ScaleValue(ElectricalStrokeWidth);
         double pinLength = symbolSize * 1.2;
 
         // Our symbol is drawn pointing up (north). Altium's Rotation is CCW-from-east (90°=up,
@@ -1198,7 +1154,32 @@ public sealed class SchComponentRenderer
 
     private void RenderSymbol(IRenderContext context, SchSymbol symbol)
     {
-        // Symbols are complex asset references - stub (V1 also doesn't render)
+        var (x, y) = _transform.WorldToScreen(symbol.Location);
+        if (symbol.SymbolType == 1) // IEEE dot, centred at the insertion point
+        {
+            var radius = _transform.ScaleValue(Coord.FromMils(Math.Abs(3.0 * symbol.ScaleFactor)));
+            context.DrawEllipse(x, y, radius, radius, GetArgbColor(symbol.Color),
+                _transform.MapLineWidthEnum(symbol.LineWidth));
+            return;
+        }
+
+        // IEEE symbol 11 is an open triangle pointing right in its local coordinates.
+        if (symbol.SymbolType != 11) return;
+        // The origin is the lower end of the base. At scale 15 both base and height span 120 mils.
+        var size = _transform.ScaleValue(Coord.OneMil) * 8 * symbol.ScaleFactor;
+        var lineWidth = _transform.MapLineWidthEnum(symbol.LineWidth);
+        context.SaveState();
+        try
+        {
+            context.Translate(x, y);
+            context.Rotate(-90.0 * symbol.Orientation);
+            if (symbol.IsMirrored) context.Scale(-1, 1);
+            context.DrawPolygon([0, size, 0], [0, -size / 2, -size], GetArgbColor(symbol.Color), lineWidth);
+        }
+        finally
+        {
+            context.RestoreState();
+        }
     }
 
     // ── Document (sheet) rendering ──────────────────────────────────
@@ -1216,6 +1197,7 @@ public sealed class SchComponentRenderer
         // embedded from the sheet template resolve to their real values.
         _documentParameters = BuildDocumentParameters(document);
         DocumentFileName ??= document.FileName;
+        _projectFileName = document.ProjectFileName;
         DocumentFullPath ??= document.FilePath;
         // Objects without their own FontId (pins, sheet entries) use the sheet's system font.
         SystemFontId = document.SystemFont;
@@ -1224,50 +1206,284 @@ public sealed class SchComponentRenderer
         _harnessBundleColor = bundle != null ? ColorHelper.BgrToArgb(bundle.Color) : 0;
 
         // Sheet page: border frame + title-block grid, drawn behind all content.
-        RenderSheetFrame(context, document);
+        var sheet = document.SheetInfo;
+        RenderSheetFrame(context, document, sheet);
+
+        // The applied sheet template's own graphics (border, title-block grid, field labels, logo) are
+        // owned by the template record — not the document's content collections — so render them here,
+        // behind the schematic, rather than as ordinary top-level primitives.
+        if (sheet.ShowTemplateGraphics)
+            RenderTemplateGraphics(context, document);
+
+        var masks = document.CompileMasks.OrderBy(m => m.IndexInSheet).ToArray();
+        var activeAreas = masks.Where(m => !m.IsCollapsed).Select(m => m.Bounds).ToArray();
+        foreach (var mask in masks)
+            RenderCompileMask(context, mask);
+
+        DrawLayer(document.Blankets.OrderBy(b => b.IndexInSheet), RenderBlanket);
+
+        // Paint every net underlay before the normal wires so crossings keep both thin conductors.
+        if (document.ProjectNetColors is { Count: > 0 } netColors)
+        {
+            var nets = SchematicNetlistBuilder.Build(document, new NetlistOptions { ExtractIntents = false }).Nets;
+            var margin = _transform.ScaleValue(Coord.FromMils(40));
+            foreach (var net in nets)
+            {
+                if (!netColors.TryGetValue(net.Name, out var bgr)) continue;
+                var color = (ColorHelper.BgrToArgb(bgr) & 0x00ffffffu) | 0x80000000u;
+                DrawLayer(net.SourcePrimitives.OfType<SchWire>(), (ctx, wire) =>
+                    DrawWireStroke(ctx, wire, color, ScaleStrokeWidth(wire.Width) + margin, LineStyle.Solid));
+            }
+        }
 
         // Back: sheet symbols and filled shapes
-        foreach (var sheet in document.SheetSymbols) RenderSheetSymbol(context, sheet);
-        foreach (var rect in document.Rectangles) RenderRectangle(context, rect);
-        foreach (var polygon in document.Polygons) RenderPolygon(context, polygon);
-        foreach (var ellipse in document.Ellipses) RenderEllipse(context, ellipse);
-        foreach (var roundedRect in document.RoundedRectangles) RenderRoundedRectangle(context, roundedRect);
-        foreach (var pie in document.Pies) RenderPie(context, pie);
-        foreach (var textFrame in document.TextFrames) RenderTextFrame(context, textFrame);
-        foreach (var image in document.Images) RenderImage(context, image);
+        DrawLayer(document.SheetSymbols, RenderSheetSymbol);
+        DrawLayer(document.Rectangles, RenderRectangle);
+        DrawLayer(document.Polygons, RenderPolygon);
+        DrawLayer(document.Ellipses, RenderEllipse);
+        DrawLayer(document.RoundedRectangles, RenderRoundedRectangle);
+        DrawLayer(document.Pies, RenderPie);
+        DrawLayer(document.TextFrames, RenderTextFrame);
+        DrawLayer(document.Images, RenderImage);
 
         // Lines and curves
-        foreach (var line in document.Lines) RenderLine(context, line);
-        foreach (var arc in document.Arcs) RenderArc(context, arc);
-        foreach (var ellipticalArc in document.EllipticalArcs) RenderEllipticalArc(context, ellipticalArc);
-        foreach (var polyline in document.Polylines) RenderPolyline(context, polyline);
-        foreach (var bezier in document.Beziers) RenderBezier(context, bezier);
+        DrawLayer(document.Lines, RenderLine);
+        DrawLayer(document.Arcs, RenderArc);
+        DrawLayer(document.EllipticalArcs, RenderEllipticalArc);
+        DrawLayer(document.Polylines, RenderPolyline);
+        DrawLayer(document.Beziers, RenderBezier);
+        DrawLayer(document.Symbols, RenderSymbol);
 
-        // Buses, bus entries, signal-harness bundles, wires
-        foreach (var bus in document.Buses) RenderBus(context, bus);
-        foreach (var busEntry in document.BusEntries) RenderBusEntry(context, busEntry);
-        foreach (var signalHarness in document.SignalHarnesses) RenderSignalHarness(context, signalHarness);
-        foreach (var wire in document.Wires.Cast<SchWire>()) RenderWire(context, wire);
+        // Buses, bus entries and signal-harness bundles
+        DrawLayer(document.Buses, RenderBus);
+        DrawLayer(document.BusEntries, RenderBusEntry);
+        DrawLayer(document.SignalHarnesses, RenderSignalHarness);
 
-        // Harness connectors (box + bundle entries + type label)
-        foreach (var connector in document.HarnessConnectors) RenderHarnessConnector(context, connector);
-
-        // Component instances (each manages its own _currentComponent scope)
-        foreach (var component in document.Components.Cast<SchComponent>()) Render(component, context);
+        // A sheet wire can pass over a filled symbol or behind it. Preserve the order of tied indices.
+        IEnumerable<(int Index, object Item)> placements = document.Wires.Cast<SchWire>()
+            .Select(w => (w.IndexInSheet, (object)w))
+            .Concat(document.HarnessConnectors.Select(h => (h.IndexInSheet, (object)h)))
+            .Concat(document.Components.Cast<SchComponent>()
+                .Select(c => (c.IndexInSheet < 0 ? int.MaxValue : c.IndexInSheet, (object)c)));
+        DrawLayer(placements.OrderBy(p => p.Index).Select(p => p.Item), (ctx, item) =>
+        {
+            switch (item)
+            {
+                case SchWire wire: RenderWire(ctx, wire); break;
+                case SchHarnessConnector connector: RenderHarnessConnector(ctx, connector); break;
+                case SchComponent component: RenderPlacedComponent(ctx, component); break;
+            }
+        });
 
         // Connection points
-        foreach (var junction in document.Junctions.Cast<SchJunction>()) RenderJunction(context, junction);
-        foreach (var noErc in document.NoErcs.Cast<SchNoErc>()) RenderNoErc(context, noErc);
+        DrawLayer(document.Junctions.Cast<SchJunction>(), RenderJunction);
+        DrawLayer(document.NoErcs.Cast<SchNoErc>(), RenderNoErc);
 
         // Text, labels, ports on top
-        foreach (var port in document.Ports) RenderPort(context, port);
-        foreach (var label in document.Labels.Cast<SchLabel>()) RenderLabel(context, label);
-        foreach (var netLabel in document.NetLabels.Cast<SchNetLabel>()) RenderNetLabel(context, netLabel);
-        foreach (var parameter in document.Parameters.Cast<SchParameter>()) RenderParameter(context, parameter);
-        foreach (var powerObject in document.PowerObjects.Cast<SchPowerObject>()) RenderPowerObject(context, powerObject);
+        DrawLayer(document.Ports, RenderPort);
+        DrawLayer(document.ParameterSets, RenderParameterSet);
+        DrawLayer(document.Labels.Cast<SchLabel>(), RenderLabel);
+        DrawLayer(document.NetLabels.Cast<SchNetLabel>(), RenderNetLabel);
+        DrawLayer(document.Parameters.Cast<SchParameter>(), RenderParameter);
+        DrawLayer(document.PowerObjects.Cast<SchPowerObject>(), RenderPowerObject);
+
+        void DrawLayer<T>(IEnumerable<T> objects, Action<IRenderContext, T> draw)
+        {
+            foreach (var item in objects)
+            {
+                if (activeAreas.Length > 0 && IsMasked(item, activeAreas))
+                    context.DrawMonochrome(0xFFDCDCDCu, () => draw(context, item));
+                else
+                    draw(context, item);
+            }
+        }
+
+    }
+
+    /// <summary>
+    /// Renders a component instance placed on a sheet. A placed multi-part symbol (e.g. a 10-part MCU
+    /// split across several sheets) stores every part's pins and body graphics, each tagged with its
+    /// OwnerPartId; the instance shows only the part it represents (<see cref="SchComponent.CurrentPartId"/>),
+    /// like Altium, plus its component-level Designator/Comment parameters.
+    /// </summary>
+    private void RenderPlacedComponent(IRenderContext context, SchComponent component)
+    {
+        var savedFilter = PartFilter;
+        PartFilter = component.CurrentPartId > 0 ? component.CurrentPartId : savedFilter;
+        _renderingPlacedInstance = true;
+        try
+        {
+            Render(component, context);
+        }
+        finally
+        {
+            PartFilter = savedFilter;
+            _renderingPlacedInstance = false;
+        }
     }
 
     // ── Sheet frame (border + title block) ──────────────────────────
+
+    /// <summary>
+    /// Renders the graphics embedded in the applied sheet template(s): the frame lines, title-block grid,
+    /// caption/field labels and logo the <c>.SchDot</c> carries as primitives owned by the template record
+    /// (type 39). They are held on <see cref="SchTemplate.OwnedPrimitives"/> — kept out of the document's
+    /// own content collections so they aren't treated as schematic content — and are drawn here behind the
+    /// content, using the same primitive renderers (so <c>=Title</c>-style field labels still resolve).
+    /// </summary>
+    private void RenderTemplateGraphics(IRenderContext context, SchDocument document)
+    {
+        foreach (var template in document.Templates)
+        {
+            foreach (var primitive in template.OwnedPrimitives)
+            {
+                RenderGraphic(context, primitive);
+            }
+        }
+    }
+
+    private void RenderGraphic(IRenderContext context, object primitive)
+    {
+        switch (primitive)
+        {
+            case SchBlanket blanket: RenderBlanket(context, blanket); break;
+            case SchLine line: RenderLine(context, line); break;
+            case SchPolyline polyline: RenderPolyline(context, polyline); break;
+            case SchSymbol symbol: RenderSymbol(context, symbol); break;
+            case SchPolygon polygon: RenderPolygon(context, polygon); break;
+            case SchRectangle rect: RenderRectangle(context, rect); break;
+            case SchRoundedRectangle roundedRect: RenderRoundedRectangle(context, roundedRect); break;
+            case SchArc arc: RenderArc(context, arc); break;
+            case SchEllipticalArc ellipticalArc: RenderEllipticalArc(context, ellipticalArc); break;
+            case SchEllipse ellipse: RenderEllipse(context, ellipse); break;
+            case SchPie pie: RenderPie(context, pie); break;
+            case SchBezier bezier: RenderBezier(context, bezier); break;
+            case SchImage image: RenderImage(context, image); break;
+            case SchTextFrame textFrame: RenderTextFrame(context, textFrame); break;
+            case SchLabel label: RenderLabel(context, label); break;
+            case SchParameter parameter: RenderParameter(context, parameter); break;
+        }
+    }
+
+    private static bool IsMasked<T>(T item, CoordRect[] areas)
+    {
+        // Parameter text can extend past the mask even when the entire electrical symbol is inside.
+        var bounds = item switch
+        {
+            IPrimitive primitive => primitive.Bounds,
+            SchComponent component => component.BodyBounds,
+            SchBlanket blanket => blanket.Bounds,
+            SchParameterSet set => new CoordRect(set.Location, set.Location),
+            SchSignalHarness harness => CoordRect.Union(harness.Vertices.Select(v => new CoordRect(v, v))),
+            SchHarnessConnector connector => new CoordRect(connector.Location,
+                new CoordPoint(connector.Location.X + connector.XSize, connector.Location.Y - connector.YSize)),
+            _ => (CoordRect?)null
+        };
+        return bounds is { } b && areas.Any(a => a.Contains(b.Min) && a.Contains(b.Max));
+    }
+
+    private void RenderCompileMask(IRenderContext context, SchCompileMask mask)
+    {
+        var bounds = mask.Bounds;
+        var (left, top) = _transform.WorldToScreen(bounds.Min.X, bounds.Max.Y);
+        var (right, bottom) = _transform.WorldToScreen(bounds.Max.X, bounds.Min.Y);
+        var unit = _transform.ScaleValue(Coord.FromMils(10));
+        if (mask.IsCollapsed)
+        {
+            right = left + 10 * unit;
+            bottom = top + 10 * unit;
+        }
+        var border = GetArgbColor(mask.Color);
+        context.FillRectangle(left, top, right - left, bottom - top, GetArgbColor(mask.AreaColor));
+        context.DrawHairlinePolyline([left, right, right, left, left], [top, top, bottom, bottom, top], border);
+        DrawCornerMarker(context, left, top, unit, border);
+    }
+
+    private void RenderParameterSet(IRenderContext context, SchParameterSet set)
+    {
+        var (x, y) = _transform.WorldToScreen(set.Location);
+        var color = GetArgbColor(set.Color);
+        var unit = _transform.ScaleValue(Coord.FromMils(10));
+        var radius = (set.Style == 0 ? 6 : 3) * unit;
+        var direction = (set.Orientation & 2) == 0 ? 1 : -1;
+        var center = direction * 2 * radius;
+        var font = GetFont(0);
+        var fontSize = GetFontSize(0);
+        var text = new TextRenderOptions
+        {
+            FontFamily = font.FontName, Bold = font.Bold, Italic = font.Italic,
+            HorizontalAlignment = TextHAlign.Center, VerticalAlignment = TextVAlign.Middle
+        };
+
+        context.SaveState();
+        try
+        {
+            context.Translate(x, y);
+            if ((set.Orientation & 1) != 0) context.Rotate(-90);
+            if (string.Equals(set.Name, "DIFFPAIR", StringComparison.OrdinalIgnoreCase))
+            {
+                // Paired traces are the marker for the reserved differential-pair directive.
+                double[] xs = [0, direction * radius, center, direction * 3 * radius,
+                    direction * 4 * radius, direction * 5 * radius];
+                var gap = radius / 4;
+                context.DrawPolyline(xs, [-gap, -gap, -radius / 2, -radius / 2, -gap, -gap], color, unit);
+                context.DrawPolyline(xs, [gap, gap, radius / 2, radius / 2, gap, gap], color, unit);
+            }
+            else
+            {
+                context.DrawLine(0, 0, direction * radius, 0, color, unit);
+                context.DrawEllipse(center, 0, radius, radius, color, unit);
+                context.DrawText("i", center, 0, 1.5 * radius, color, text);
+                if (!string.IsNullOrEmpty(set.Name))
+                    context.DrawText(FixTextEncoding(set.Name), direction * (3 * radius + 2 * unit), 0,
+                        fontSize, color, text with { HorizontalAlignment = direction > 0 ? TextHAlign.Left : TextHAlign.Right });
+            }
+        }
+        finally
+        {
+            context.RestoreState();
+        }
+
+        // Member fields have absolute sheet coordinates and their own text orientation.
+        foreach (var parameter in set.Parameters)
+            RenderParameter(context, parameter);
+    }
+
+    private void RenderBlanket(IRenderContext context, SchBlanket blanket)
+    {
+        var vertices = blanket.Vertices;
+        if (vertices.Count < 3) return;
+
+        var border = GetArgbColor(blanket.Color);
+        if (!blanket.IsCollapsed)
+        {
+            var xs = new double[vertices.Count + 1];
+            var ys = new double[xs.Length];
+            for (var i = 0; i < vertices.Count; i++)
+                (xs[i], ys[i]) = _transform.WorldToScreen(vertices[i]);
+            xs[^1] = xs[0];
+            ys[^1] = ys[0];
+
+            var fill = GetShapeFillColor(blanket.AreaColor, !blanket.IsSolid || blanket.IsTransparent);
+            context.FillPolygon(xs, ys, fill);
+            var style = MapSchLineStyle(blanket.LineStyle);
+            if (blanket.LineWidth == 0)
+                context.DrawHairlinePolyline(xs, ys, border, style);
+            else
+                context.DrawPolyline(xs, ys, border, _transform.ScaleValue(Coord.FromMils(10.0 * blanket.LineWidth)), style);
+        }
+
+        var bounds = blanket.Bounds;
+        var (left, top) = _transform.WorldToScreen(bounds.Min.X, bounds.Max.Y);
+        DrawCornerMarker(context, left, top, _transform.ScaleValue(Coord.FromMils(10)), border);
+    }
+
+    private static void DrawCornerMarker(IRenderContext context, double left, double top, double inset, uint border)
+    {
+        context.DrawHairlinePolyline(
+            [left + inset, left + 5 * inset, left + 9 * inset, left + inset],
+            [top + 9 * inset, top + 2 * inset, top + 9 * inset, top + 9 * inset], border);
+    }
 
     /// <summary>Builds a case-insensitive Name→Value map from the document's top-level parameters.</summary>
     private static Dictionary<string, string> BuildDocumentParameters(SchDocument document)
@@ -1286,9 +1502,8 @@ public sealed class SchComponentRenderer
     private const double BorderBand = 150.0;
 
     /// <summary>Draws the sheet border, reference zones and title-block grid behind the content.</summary>
-    private void RenderSheetFrame(IRenderContext context, SchDocument document)
+    private void RenderSheetFrame(IRenderContext context, SchDocument document, SchSheetInfo sheet)
     {
-        var sheet = document.SheetInfo;
         double sheetW = sheet.Width.ToMils();
         double sheetH = sheet.Height.ToMils();
         if (sheetW <= 0 || sheetH <= 0) return;
@@ -1300,14 +1515,51 @@ public sealed class SchComponentRenderer
         // The built-in border and recognised standard Altium templates use Altium's standard zoned
         // frame + title block, which the template does NOT embed — so we draw them. Custom templates
         // (e.g. a company A3) embed their own frame/title block; we only draw the outer paper edge.
-        bool customTemplate = !string.IsNullOrEmpty(sheet.TemplateFileName) && !IsStandardTemplate(sheet.TemplateFileName);
+        bool customTemplate = sheet.ShowTemplateGraphics && !string.IsNullOrEmpty(sheet.TemplateFileName) && !IsStandardTemplate(sheet.TemplateFileName);
         bool standardFrame = !customTemplate;
 
+        double margin = sheet.MarginWidth.ToMils();
+        if (margin <= 0 || margin * 2 >= Math.Min(sheetW, sheetH)) margin = BorderBand;
+        if (!sheet.ReferenceZonesOn) margin = 0;
+        RenderSheetBackground(context, sheet, sheetW, sheetH, sheet.BorderOn ? margin : 0);
         if (sheet.BorderOn)
-            RenderSheetBorder(context, sheet, sheetW, sheetH, color, borderWidth, standardFrame);
+            RenderSheetBorder(context, sheet, sheetW, sheetH, margin, color, borderWidth, standardFrame);
 
-        if (sheet.HasTitleBlock && standardFrame)
-            RenderTitleBlock(context, document, sheetW, color, gridWidth);
+        bool hasVisibleTemplateGraphics = sheet.ShowTemplateGraphics && document.Templates.Any(t => t.OwnedPrimitives.Count > 0);
+        if (sheet.TitleBlockOn && standardFrame && !hasVisibleTemplateGraphics)
+            RenderTitleBlock(context, sheet, sheetW, sheetH, margin, color, gridWidth);
+    }
+
+    private void RenderSheetBackground(IRenderContext context, SchSheetInfo sheet, double width, double height, double margin)
+    {
+        var (left, top) = WorldMilsToScreen(0, height);
+        var (right, bottom) = WorldMilsToScreen(width, 0);
+        var paper = ColorHelper.BgrToArgb(sheet.AreaColor ?? 0xffffff);
+        if (sheet.AreaColor.HasValue)
+            context.FillRectangle(left, top, right - left, bottom - top, paper);
+
+        var step = sheet.VisibleGridMils;
+        if (step <= 0 || margin * 2 >= Math.Min(width, height)) return;
+
+        // Keep exceptionally fine grids bounded, retaining every tenth division at each reduction.
+        while (Math.Max(width, height) / step > 4096) step *= 10;
+        (left, top) = WorldMilsToScreen(margin, height - margin);
+        (right, bottom) = WorldMilsToScreen(width - margin, margin);
+        uint ink = ((paper >> 16 & 255) * 299 + (paper >> 8 & 255) * 587 + (paper & 255) * 114) < 128000
+            ? 0x00ffffffu : 0u;
+        uint GridColor(int division) => ink | (division % 10 == 0 ? 0x24000000u : 0x10000000u);
+
+        int first = (int)Math.Ceiling(margin / step);
+        for (int i = first; i * step <= width - margin; i++)
+        {
+            var (x, _) = WorldMilsToScreen(i * step, 0);
+            context.DrawHairlinePolyline([x, x], [top, bottom], GridColor(i));
+        }
+        for (int i = first; i * step <= height - margin; i++)
+        {
+            var (_, y) = WorldMilsToScreen(0, i * step);
+            context.DrawHairlinePolyline([left, right], [y, y], GridColor(i));
+        }
     }
 
     // Recognised standard Altium sheet templates whose title block uses the built-in geometry and
@@ -1330,17 +1582,14 @@ public sealed class SchComponentRenderer
     /// are drawn only for the built-in/standard frame; custom templates embed their own.
     /// </summary>
     private void RenderSheetBorder(IRenderContext context, SchSheetInfo sheet,
-        double sheetW, double sheetH, uint color, double lineWidth, bool standardFrame)
+        double sheetW, double sheetH, double m, uint color, double lineWidth, bool standardFrame)
     {
-        double m = sheet.MarginWidth.ToMils();
-        if (m <= 0 || m * 2 >= Math.Min(sheetW, sheetH)) m = BorderBand;
-
         // Outer paper edge + inner frame belong to the built-in/standard frame. Custom templates embed
         // their own outer+inner rectangles (RECORD=13 lines), so re-drawing here would duplicate them.
         if (standardFrame)
         {
             DrawMilsRect(context, 0, 0, sheetW, sheetH, color, lineWidth);
-            DrawMilsRect(context, m, m, sheetW - m, sheetH - m, color, lineWidth);
+            if (m > 0) DrawMilsRect(context, m, m, sheetW - m, sheetH - m, color, lineWidth);
         }
 
         // Reference zones (1..n top/bottom, A.. left/right, + tick divisions) are COMPUTED by Altium for
@@ -1392,74 +1641,104 @@ public sealed class SchComponentRenderer
         }
     }
 
-    /// <summary>
-    /// Draws the standard Altium title-block grid (the layout from the A-series templates) flush in
-    /// the inner-frame's bottom-right corner. The grid matches the embedded template labels; for the
-    /// built-in title block (no embedded labels) the captions and resolved values are drawn too.
-    /// </summary>
-    private void RenderTitleBlock(IRenderContext context, SchDocument document,
-        double sheetW, uint color, double lineWidth)
+    /// <summary>Draws the selected built-in title block against the sheet's inner frame.</summary>
+    private void RenderTitleBlock(IRenderContext context, SchSheetInfo sheet,
+        double sheetW, double sheetH, double margin, uint color, double lineWidth)
     {
-        // When the document carries embedded title-block labels, the sheet template ALSO embeds the
-        // title-block grid itself (as polylines/lines that render normally) — so we must draw nothing
-        // here, or we double every line. We only reconstruct the grid for the built-in title block
-        // (TitleBlockOn with no template and no embedded fields), handled below.
-        if (HasEmbeddedTitleBlockLabels(document)) return;
+        double width = sheet.AnsiTitleBlock ? 6250 : 3500;
+        double height = sheet.AnsiTitleBlock ? 1750 : 800;
+        if (width > sheetW - 2 * margin || height > sheetH - 2 * margin) return;
+        double left = sheetW - margin - width;
+        var font = GetFont(0);
+        var fontSize = GetFontSize(0);
+        var options = new TextRenderOptions
+        {
+            FontFamily = font.FontName, Bold = font.Bold, Italic = font.Italic,
+            HorizontalAlignment = TextHAlign.Left, VerticalAlignment = TextVAlign.Top
+        };
 
-        // Fixed physical size; bottom-right corner sits on the inner-frame corner so it touches the
-        // frame exactly like Altium. Local coordinates: origin = block bottom-left, +x right, +y up.
-        const double BlockW = 4650, BlockH = 600, Addr = 2500, Logo = 3600;
-        double right = sheetW - BorderBand;
-        double bottom = BorderBand;
-        double left = right - BlockW;
-        if (left < BorderBand) return;     // sheet too small for a title block
+        // Local coordinates are in mils, measured from the lower-left corner of the block.
+        void Line(double x1, double y1, double x2, double y2) =>
+            DrawMilsLine(context, left + x1, margin + y1, left + x2, margin + y2, color, lineWidth);
 
-        void L(double x0, double y0, double x1, double y1) =>
-            DrawMilsLine(context, left + x0, bottom + y0, left + x1, bottom + y1, color, lineWidth);
+        void Caption(double x, double y, string text) =>
+            DrawMilsText(context, text, left + x, margin + y, fontSize, color, options);
 
-        // Outer box.
-        L(0, 0, BlockW, 0); L(0, BlockH, BlockW, BlockH);
-        L(0, 0, 0, BlockH); L(BlockW, 0, BlockW, BlockH);
-        // Horizontal dividers — LEFT SECTION ONLY (the organization/address and logo columns to the
-        // right are full-height single cells with no horizontal lines crossing them).
-        const double FileTop = 100, DateTop = 220, SizeTop = 400;
-        L(0, FileTop, Addr, FileTop);   // File | Date
-        L(0, DateTop, Addr, DateTop);   // Date | Size
-        L(0, SizeTop, Addr, SizeTop);   // Size | Title
-        // Vertical dividers (left section).
-        L(700, DateTop, 700, SizeTop);  // Size | Number
-        L(1600, FileTop, 1600, SizeTop);// Number | Revision  and  Time | Sheet
-        L(850, FileTop, 850, DateTop);  // Date | Time
-        // Organization/address column + logo cell — both full height, no internal lines.
-        L(Addr, 0, Addr, BlockH);   // left section | address column
-        L(Logo, 0, Logo, BlockH);   // address text | logo
+        // Long document values stay inside their cell. Keep the full string in the SVG.
+        void Value(double x, double y, double endX, double bottomY, string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text == "*") return;
+            var (sx, sy) = WorldMilsToScreen(left + x, margin + y);
+            var (ex, ey) = WorldMilsToScreen(left + endX, margin + bottomY);
+            context.SaveState();
+            context.SetClipRect(sx, sy, ex - sx, ey - sy);
+            try
+            {
+                context.DrawText(text, sx, sy, fontSize, color, options);
+            }
+            finally
+            {
+                context.ResetClip();
+                context.RestoreState();
+            }
+        }
 
-        double capFont = _transform.ScaleValue(Coord.FromMils(55));
-        double valFont = _transform.ScaleValue(Coord.FromMils(75));
-        var capOpts = new TextRenderOptions { FontFamily = GetFont(0).FontName, HorizontalAlignment = TextHAlign.Left, VerticalAlignment = TextVAlign.Middle };
+        string Field(string name) =>
+            _documentParameters != null && _documentParameters.TryGetValue(name, out var value) && value != "*"
+                ? FixTextEncoding(value) : string.Empty;
 
-        void Cap(double x, double y, string t) => DrawMilsText(context, t, left + x, bottom + y, capFont, color, capOpts);
-        void Val(double x, double y, string field) =>
-            DrawMilsText(context, ResolveStringIndirection(field), left + x, bottom + y, valFont, color, capOpts);
+        string size = sheet.UseCustomSheet ? "Custom" : sheet.Style.ToString();
+        Line(0, 0, 0, height);
+        Line(0, height, width, height);
+        if (!sheet.BorderOn)
+        {
+            Line(0, 0, width, 0);
+            Line(width, 0, width, height);
+        }
 
-        Cap(40, 500, "Title");   Val(420, 500, "=Title");
-        Cap(40, 310, "Size:");   Val(330, 310, "A4");
-        Cap(740, 310, "Number:"); Val(740, 250, "=DocumentNumber");
-        Cap(1640, 310, "Rev:");  Val(1980, 310, "=Revision");
-        Cap(40, 160, "Date:");   Val(330, 160, "=CurrentDate");
-        Cap(890, 160, "Time:");  Val(1180, 160, "=CurrentTime");
-        Cap(1640, 160, "Sheet"); Val(1880, 160, "=SheetNumber"); Cap(2020, 160, "of"); Val(2180, 160, "=SheetTotal");
-        Cap(40, 50, "File:");    Val(330, 50, "=DocumentName");
-        Cap(Addr + 40, 540, "Organization"); Val(Addr + 40, 450, "=Organization");
-    }
+        if (sheet.AnsiTitleBlock)
+        {
+            Line(2000, 0, 2000, height);
+            Line(2000, 1250, width, 1250);
+            Line(2000, 630, width, 630);
+            Line(2000, 250, width, 250);
+            Line(2380, 250, 2380, 630);
+            Line(3490, 250, 3490, 630);
+            Line(5890, 250, 5890, 630);
+            Line(3000, 0, 3000, 250);
+            Line(4500, 0, 4500, 250);
+            Caption(2050, 630, "Size");
+            Caption(2050, 500, size);
+            Caption(2430, 630, "FCSM No.");
+            Caption(3540, 630, "DWG No.");
+            Caption(5940, 630, "Rev");
+            Caption(2050, 250, "Scale");
+            Caption(4550, 250, "Sheet");
+            return;
+        }
 
-    /// <summary>True when the document already carries embedded title-block labels (special strings).</summary>
-    private static bool HasEmbeddedTitleBlockLabels(SchDocument document)
-    {
-        foreach (var l in document.Labels)
-            if (l is SchLabel sl && !string.IsNullOrEmpty(sl.Text) && sl.Text.StartsWith('='))
-                return true;
-        return false;
+        Line(0, 500, width, 500);
+        Line(0, 200, width, 200);
+        Line(0, 100, width, 100);
+        Line(500, 200, 500, 500);
+        Line(2500, 200, 2500, 500);
+        Line(2000, 0, 2000, 200);
+
+        Caption(50, 800, "Title");
+        Value(100, 650, width, 500, Field("Title"));
+        Caption(50, 500, "Size");
+        Caption(100, 350, size);
+        Caption(550, 500, "Number");
+        Value(550, 350, 2500, 200, Field("DocumentNumber"));
+        Caption(2550, 500, "Revision");
+        Value(2550, 350, width, 200, Field("Revision"));
+        Caption(50, 200, "Date:");
+        Value(500, 200, 2000, 100, ResolveStringIndirection("=CurrentDate"));
+        Value(2050, 200, width, 100, $"Sheet\u00a0 {Field("SheetNumber")}\u00a0 of  {Field("SheetTotal")}".TrimEnd());
+        Caption(50, 100, "File:");
+        Value(500, 100, 2000, 0, DocumentFileName);
+        Caption(2050, 100, "Drawn By:");
+        Value(2550, 100, width, 0, Field("DrawnBy"));
     }
 
     private (double, double) WorldMilsToScreen(double xMils, double yMils) =>
@@ -1538,22 +1817,17 @@ public sealed class SchComponentRenderer
     /// <summary>Renders a sheet port as a flag/hexagon outline with its net name.</summary>
     public void RenderPort(IRenderContext context, SchPort port)
     {
-        var w = port.Width > Coord.Zero ? port.Width : Coord.FromMils(100);
-        var h = port.Height > Coord.Zero ? port.Height : Coord.FromMils(20);
-        // The port's Location is the wire connection point: it sits at the vertical centre of the
-        // port body's end, so the body is centred on Location.Y (was drawn upward from it, leaving
-        // the wire attached to the bottom edge ~½·height = 50 mil too low).
-        var half = Coord.FromRaw(h.ToRaw() / 2);
-        var (sx0, sy0) = _transform.WorldToScreen(port.Location.X, port.Location.Y - half);
-        var (sx1, sy1) = _transform.WorldToScreen(port.Location.X + w, port.Location.Y + half);
-
-        double left = Math.Min(sx0, sx1), right = Math.Max(sx0, sx1);
-        double top = Math.Min(sy0, sy1), bottom = Math.Max(sy0, sy1);
-        double midY = (top + bottom) / 2.0;
-        double cham = Math.Min((bottom - top) / 2.0, (right - left) / 2.0);
-
-        var xs = new[] { left + cham, right - cham, right, right - cham, left + cham, left };
-        var ys = new[] { top, top, midY, bottom, bottom, midY };
+        var (x, y) = _transform.WorldToScreen(port.Location);
+        var width = _transform.ScaleValue(port.Width > Coord.Zero ? port.Width : Coord.FromMils(100));
+        var half = _transform.ScaleValue(port.Height > Coord.Zero ? port.Height : Coord.FromMils(20)) / 2;
+        var tip = Math.Min(half, width / 2);
+        // Styles 1/2 point left/right and 5/6 point up/down. Harnesses default to two pointed ends.
+        var tips = port.Style & 3;
+        if (!string.IsNullOrEmpty(port.HarnessType) && tips == 0 && !port.IsCustomStyle) tips = 3;
+        var nearInset = (tips & (port.IsVertical ? 2 : 1)) != 0 ? tip : 0;
+        var farInset = (tips & (port.IsVertical ? 1 : 2)) != 0 ? tip : 0;
+        double[] xs = [nearInset, width - farInset, width, width - farInset, nearInset, 0];
+        double[] ys = [-half, -half, 0, half, half, 0];
 
         // A harness port (one carrying a HarnessType) is drawn in the harness colour — a light blue —
         // not the yellow signal-port colour, so it visually matches its bundle and connector.
@@ -1568,16 +1842,18 @@ public sealed class SchComponentRenderer
             fill = port.AreaColor != 0 ? ColorHelper.BgrToArgb(port.AreaColor) : ColorHelper.FromRgb(255, 255, 180);
             border = port.Color != 0 ? ColorHelper.BgrToArgb(port.Color) : DefaultBusColor;
         }
-        context.FillPolygon(xs, ys, fill);
-        context.DrawPolygon(xs, ys, border, _transform.MapLineWidthEnum(port.BorderWidth));
-
-        if (!string.IsNullOrEmpty(port.Name))
+        context.SaveState();
+        try
         {
-            var (cx, cy) = _transform.WorldToScreen(port.Location.X + w, port.Location.Y + h);
+            context.Translate(x, y);
+            if (port.IsVertical) context.Rotate(-90);
+            context.FillPolygon(xs, ys, fill);
+            context.DrawPolygon(xs, ys, border, GetShapeLineWidth(port.BorderWidth, true));
+            if (string.IsNullOrEmpty(port.Name)) return;
             var textColor = port.TextColor != 0 ? ColorHelper.BgrToArgb(port.TextColor) : ColorHelper.Black;
             var font = GetFont(port.FontId);
             var fontSize = GetFontSize(port.FontId);
-            context.DrawText(port.Name, (left + right) / 2.0, midY, fontSize, textColor,
+            context.DrawText(port.Name, width / 2, 0, fontSize, textColor,
                 new TextRenderOptions
                 {
                     FontFamily = font.FontName,
@@ -1586,6 +1862,10 @@ public sealed class SchComponentRenderer
                     HorizontalAlignment = TextHAlign.Center,
                     VerticalAlignment = TextVAlign.Middle
                 });
+        }
+        finally
+        {
+            context.RestoreState();
         }
     }
 
@@ -1807,6 +2087,25 @@ public sealed class SchComponentRenderer
 
     // ── Helpers ─────────────────────────────────────────────────────
 
+    // Keep the stroke in sheet units so zooming an SVG preserves its width relative to the geometry.
+    private double ScaleStrokeWidth(Coord width) => _transform.ScaleValue(width > Coord.Zero ? width : HairlineWidth);
+
+    private double GetRectangleLineWidth(Coord width, bool filled)
+    {
+        if (width > Coord.Zero) return _transform.ScaleValue(width);
+        var hairline = _transform.ScaleValue(HairlineWidth);
+        return filled ? hairline : Math.Max(hairline, DefaultLineWidth);
+    }
+
+    private double GetShapeLineWidth(int widthIndex, bool filled) =>
+        filled && widthIndex == 0 ? _transform.ScaleValue(HairlineWidth) : _transform.MapLineWidthEnum(widthIndex);
+
+    private static uint GetShapeFillColor(int bgrColor, bool transparent)
+    {
+        var color = ColorHelper.BgrToArgb(bgrColor);
+        return transparent ? (color & 0x00FFFFFFu) | 0x80000000u : color;
+    }
+
     private static uint GetArgbColor(int bgrColor)
     {
         return bgrColor != 0 ? ColorHelper.BgrToArgb(bgrColor) : ColorHelper.Black;
@@ -1886,7 +2185,7 @@ public sealed class SchComponentRenderer
         var font = GetFont(fontId);
         // Convert the point size to a world height (mils) and scale by zoom so schematic text
         // tracks the drawing instead of being a fixed pixel size. Floor at 1px for visibility.
-        var px = _transform.ScaleValue(Coord.FromMils(font.Size * PointToMils));
+        var px = _transform.ScaleValue(Coord.FromMils(font.Size * PointToMils)) * font.EmScale;
         return px < 1.0 ? 1.0 : px;
     }
 
@@ -1928,49 +2227,23 @@ public sealed class SchComponentRenderer
         return lines;
     }
 
-    private void RenderOverlines(IRenderContext context, List<OverlineHelper.TextSegment> segments,
-        double startX, double startY, double fontSize, uint color, TextRenderOptions options)
-    {
-        double currentX = startX;
-        // Text is drawn vertically centered on startY, so the cap tops are ~0.4·fontSize above it.
-        // Place the overline just above the caps (was a full fontSize too high, so it clipped).
-        double overlineY = startY - fontSize * 0.46;
-        double overlineWidth = Math.Max(1.0, fontSize * 0.06);
-
-        foreach (var segment in segments)
-        {
-            var metrics = context.MeasureText(segment.Text, fontSize, options);
-            if (segment.HasOverline)
-            {
-                context.DrawLine(currentX, overlineY, currentX + metrics.Width, overlineY, color, overlineWidth);
-            }
-            currentX += metrics.Width;
-        }
-    }
-
     /// <summary>
     /// Resolves string indirection: if the text starts with "=" it looks up the
     /// parameter value from the current component's parameter list.
     /// For example, "=Value" resolves to the Value parameter's text.
     /// </summary>
-    private string ResolveStringIndirection(string text) => FixTextEncoding(Resolve(text));
-
-    private string Resolve(string text)
+    private string ResolveStringIndirection(string text)
     {
-        if (string.IsNullOrEmpty(text) || !text.StartsWith('='))
-            return text;
+        if (!ParameterReference.TryGetReferencedName(text, out var name))
+            return FixTextEncoding(text);
+        var value = LookupParameter(name);
+        return FixTextEncoding(value == null ? name : ParameterReference.Resolve(value, LookupParameter) ?? value);
+    }
 
-        var parameterName = text.Substring(1);
-
-        // 1. Component parameters (when rendering inside a component scope).
-        if (_currentComponent != null)
-        {
-            foreach (var param in _currentComponent.Parameters)
-            {
-                if (string.Equals(param.Name, parameterName, StringComparison.OrdinalIgnoreCase))
-                    return param.Value;
-            }
-        }
+    private string? LookupParameter(string parameterName)
+    {
+        if (_currentComponent?.GetParameterValue(parameterName) is { } componentValue)
+            return componentValue;
 
         // 2. Live-computed special strings. Altium evaluates these at render time and they are NOT
         //    backed by a stored parameter, so they must win over any same-named "*" placeholder param.
@@ -1989,8 +2262,7 @@ public sealed class SchComponentRenderer
         if (string.Equals(parameterName, "SheetNumber", StringComparison.OrdinalIgnoreCase)) return "1";
         if (string.Equals(parameterName, "SheetTotal", StringComparison.OrdinalIgnoreCase)) return "1";
 
-        // 5. Unknown — show the field name without the leading "=".
-        return parameterName;
+        return null;
     }
 
     /// <summary>
@@ -2002,6 +2274,9 @@ public sealed class SchComponentRenderer
         var now = DateTime.Now;
         switch (name.ToUpperInvariant())
         {
+            case "CURRENTFOOTPRINT" when _currentComponent != null:
+                value = _currentComponent.CurrentFootprint ?? string.Empty;
+                return true;
             case "CURRENTDATE":
                 value = now.ToShortDateString();
                 return true;
@@ -2011,6 +2286,9 @@ public sealed class SchComponentRenderer
             case "DOCUMENTNAME":
             case "SHEETNAME":
                 value = DocumentFileName ?? string.Empty;
+                return true;
+            case "PROJECTNAME" when !string.IsNullOrEmpty(_projectFileName):
+                value = _projectFileName;
                 return true;
             case "DOCUMENTFULLPATHANDNAME":
                 value = DocumentFullPath ?? DocumentFileName ?? string.Empty;
@@ -2058,43 +2336,55 @@ public sealed class SchComponentRenderer
         if (PartFilter is not { } partId || partId <= 0)
             return true;
 
-        // All schematic concrete types have OwnerPartId — use dynamic check
-        var ownerPartId = GetOwnerPartId(primitive);
+        var (ownerPartId, ownerDisplayMode) = GetOwnerPart(primitive);
+
+        // A negative OwnerPartId (-1) marks an object owned by the component as a whole rather than one
+        // part — the Designator/Comment parameters. A placed instance on a sheet shows them; a bare
+        // library-symbol preview does not draw them.
+        if (ownerPartId < 0)
+            return _renderingPlacedInstance;
+
         // OwnerPartId 0 means "all parts" (shared across all parts)
-        return ownerPartId == 0 || ownerPartId == partId;
+        if (ownerPartId != 0 && ownerPartId != partId)
+            return false;
+
+        // Alternate display modes (e.g. De Morgan / IEEE graphics) are stored alongside the normal one,
+        // each tagged with OwnerPartDisplayMode; draw only the component's current mode.
+        return _currentComponent is not { DisplayModeCount: > 1 } component
+            || ownerDisplayMode == component.DisplayMode;
     }
 
     /// <summary>
-    /// Gets the OwnerPartId from a primitive via reflection/pattern matching.
-    /// Returns 0 (visible in all parts) if the property is not found.
+    /// Gets the OwnerPartId and OwnerPartDisplayMode from a primitive via pattern matching.
+    /// Returns (0, 0) (visible in all parts, normal mode) for an unknown type.
     /// </summary>
-    private static int GetOwnerPartId(object primitive)
+    private static (int PartId, int DisplayMode) GetOwnerPart(object primitive)
     {
         // Use a type switch for the concrete schematic types
         // This avoids reflection overhead while covering all known types
         return primitive switch
         {
-            SchPin p => p.OwnerPartId,
-            SchLine p => p.OwnerPartId,
-            SchRectangle p => p.OwnerPartId,
-            SchLabel p => p.OwnerPartId,
-            SchWire p => p.OwnerPartId,
-            SchPolyline p => p.OwnerPartId,
-            SchPolygon p => p.OwnerPartId,
-            SchArc p => p.OwnerPartId,
-            SchBezier p => p.OwnerPartId,
-            SchEllipse p => p.OwnerPartId,
-            SchRoundedRectangle p => p.OwnerPartId,
-            SchPie p => p.OwnerPartId,
-            SchNetLabel p => p.OwnerPartId,
-            SchJunction p => p.OwnerPartId,
-            SchParameter p => p.OwnerPartId,
-            SchTextFrame p => p.OwnerPartId,
-            SchImage p => p.OwnerPartId,
-            SchSymbol p => p.OwnerPartId,
-            SchEllipticalArc p => p.OwnerPartId,
-            SchPowerObject p => p.OwnerPartId,
-            _ => 0 // Unknown type — treat as visible in all parts
+            SchPin p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchLine p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchRectangle p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchLabel p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchWire p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchPolyline p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchPolygon p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchArc p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchBezier p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchEllipse p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchRoundedRectangle p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchPie p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchNetLabel p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchJunction p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchParameter p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchTextFrame p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchImage p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchSymbol p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchEllipticalArc p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            SchPowerObject p => (p.OwnerPartId, p.OwnerPartDisplayMode),
+            _ => (0, 0) // Unknown type — treat as visible in all parts
         };
     }
 }

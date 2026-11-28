@@ -27,33 +27,9 @@ public sealed class AltiumProjectBomLoader
         long maxFileBytes,
         CancellationToken cancellationToken)
     {
-        var normalizedPcbPath = RepositoryPath.Normalize(pcbDocPath);
-        await foreach (var projectPath in FindCandidateProjectPathsAsync(
-                           repoLocalPath,
-                           normalizedPcbPath,
-                           revision,
-                           cancellationToken))
+        await foreach (var (projectPath, project) in FindReferencingProjectsAsync(
+                           repoLocalPath, repoId, userId, pcbDocPath, revision, maxFileBytes, cancellationToken))
         {
-            if (_access.GetAccess(userId, repoId, projectPath) < AccessLevel.Read)
-            {
-                continue;
-            }
-
-            AltiumProject project;
-            try
-            {
-                project = await ReadProjectAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if (!ProjectReferencesPcb(project, projectPath, normalizedPcbPath))
-            {
-                continue;
-            }
-
             var rows = await LoadProjectBomRowsAsync(
                 repoLocalPath,
                 repoId,
@@ -143,14 +119,30 @@ public sealed class AltiumProjectBomLoader
         throw new InvalidOperationException("Altium project does not contain a readable PCB document.");
     }
 
-    private async IAsyncEnumerable<string> FindCandidateProjectPathsAsync(
+    public async Task<AltiumProject?> FindProjectForDocumentAsync(
+        string repoLocalPath, Guid repoId, Guid userId, string documentPath, long revision,
+        long maxFileBytes, CancellationToken cancellationToken)
+    {
+        await foreach (var (_, project) in FindReferencingProjectsAsync(
+                           repoLocalPath, repoId, userId, documentPath, revision, maxFileBytes, cancellationToken))
+        {
+            return project;
+        }
+        return null;
+    }
+
+    private async IAsyncEnumerable<(string Path, AltiumProject Project)> FindReferencingProjectsAsync(
         string repoLocalPath,
-        string pcbDocPath,
+        Guid repoId,
+        Guid userId,
+        string documentPath,
         long revision,
+        long maxFileBytes,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        documentPath = RepositoryPath.Normalize(documentPath);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var directory = RepositoryPath.GetParent(pcbDocPath);
+        for (var directory = RepositoryPath.GetParent(documentPath);
              ;
              directory = RepositoryPath.GetParent(directory))
         {
@@ -164,17 +156,36 @@ public sealed class AltiumProjectBomLoader
             {
                 entries = await _svnlook.ListTreeAsync(repoLocalPath, directory, revision, cancellationToken);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 entries = [];
             }
 
             foreach (var entry in entries
                          .Where(e => !e.IsDirectory)
-                         .Where(e => string.Equals(Path.GetExtension(e.Name), ".PrjPcb", StringComparison.OrdinalIgnoreCase))
+                         .Where(e => AltiumPreviewFileClassifier.IsProjectPath(e.Name))
                          .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase))
             {
-                yield return entry.Path;
+                if (_access.GetAccess(userId, repoId, entry.Path) < AccessLevel.Read)
+                {
+                    continue;
+                }
+
+                AltiumProject project;
+                try
+                {
+                    project = await ReadProjectManifestAsync(repoLocalPath, entry.Path, revision, maxFileBytes, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    continue;
+                }
+
+                if (project.Documents.Any(d => string.Equals(
+                    ResolveProjectDocumentPath(entry.Path, d.DocumentPath), documentPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    yield return (entry.Path, project);
+                }
             }
 
             if (directory == "/")
@@ -191,11 +202,7 @@ public sealed class AltiumProjectBomLoader
         long maxFileBytes,
         CancellationToken cancellationToken)
     {
-        await EnsureServeableFileAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
-        var bytes = await _svnlook.CatBytesAsync(repoLocalPath, projectPath, revision, cancellationToken);
-        using var stream = new MemoryStream(bytes, writable: false);
-        var project = new PrjPcbReader().Read(stream);
-        project.FilePath = projectPath;
+        var project = await ReadProjectManifestAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
 
         var structurePath = ChangeExtension(projectPath, ".PrjPcbStructure");
         try
@@ -277,7 +284,7 @@ public sealed class AltiumProjectBomLoader
             ?? component.Comment
             ?? Lookup(parameters, "Value")
             ?? description;
-        var footprint = ReadFootprint(component);
+        var footprint = component.CurrentFootprint ?? "";
 
         AddIfNotEmpty(parameters, "Designator", designator);
         AddIfNotEmpty(parameters, "Comment", value);
@@ -316,18 +323,6 @@ public sealed class AltiumProjectBomLoader
             Lookup(parameters, "Designator"));
     }
 
-    private static string ReadFootprint(SchComponent component)
-    {
-        var implementation = component.Implementations
-            .OfType<SchImplementation>()
-            .OrderByDescending(i => i.IsCurrent)
-            .FirstOrDefault(i =>
-                string.Equals(i.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(i.ModelType, "PCB", StringComparison.OrdinalIgnoreCase));
-
-        return implementation?.ModelName ?? "";
-    }
-
     private static Dictionary<string, string> ReadProjectParameters(AltiumProject project)
     {
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -339,10 +334,16 @@ public sealed class AltiumProjectBomLoader
         return parameters;
     }
 
-    private static bool ProjectReferencesPcb(AltiumProject project, string projectPath, string pcbDocPath) =>
-        project.PcbDocuments
-            .Select(d => ResolveProjectDocumentPath(projectPath, d.DocumentPath))
-            .Any(path => string.Equals(path, pcbDocPath, StringComparison.OrdinalIgnoreCase));
+    private async Task<AltiumProject> ReadProjectManifestAsync(
+        string repoLocalPath, string projectPath, long revision, long maxFileBytes, CancellationToken cancellationToken)
+    {
+        await EnsureServeableFileAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
+        var bytes = await _svnlook.CatBytesAsync(repoLocalPath, projectPath, revision, cancellationToken);
+        using var stream = new MemoryStream(bytes, writable: false);
+        var project = new PrjPcbReader().Read(stream);
+        project.FilePath = projectPath;
+        return project;
+    }
 
     private static string? ResolveProjectDocumentPath(string projectPath, string? documentPath)
     {

@@ -18,6 +18,7 @@ public sealed class SvgRenderContext : IRenderContext
     private XElement _currentGroup;
     private readonly Stack<XElement> _groupStack = new();
     private int _clipId;
+    private uint? _monochrome;
 
     /// <summary>
     /// Initializes a new SVG render context with the specified canvas dimensions.
@@ -37,12 +38,22 @@ public sealed class SvgRenderContext : IRenderContext
 
     private static string Fmt(double v) => v.ToString("G", CultureInfo.InvariantCulture);
 
-    private static string ToSvgColor(uint argb)
+    private string ToSvgColor(uint argb)
     {
+        argb = _monochrome ?? argb;
         var r = (argb >> 16) & 0xFF;
         var g = (argb >> 8) & 0xFF;
         var b = argb & 0xFF;
         return $"rgb({r},{g},{b})";
+    }
+
+    /// <inheritdoc />
+    public void DrawMonochrome(uint color, Action draw)
+    {
+        var previous = _monochrome;
+        _monochrome = color;
+        try { draw(); }
+        finally { _monochrome = previous; }
     }
 
     private static string ToOpacity(uint argb)
@@ -286,17 +297,36 @@ public sealed class SvgRenderContext : IRenderContext
     /// <inheritdoc />
     public void DrawPolyline(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color, double width,
         LineStyle style = LineStyle.Solid)
+        => AppendPolyline(xPoints, yPoints, color, width, GetDashArray(style), hairline: false);
+
+    /// <inheritdoc />
+    public void DrawHairlinePolyline(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color,
+        LineStyle style = LineStyle.Solid)
+    {
+        var dash = style switch
+        {
+            LineStyle.Dash => "2,2",
+            LineStyle.Dot => "1,2",
+            LineStyle.DashDot => "2,2,1,2",
+            LineStyle.DashDotDot => "2,2,1,2,1,2",
+            _ => null
+        };
+        AppendPolyline(xPoints, yPoints, color, 1, dash, hairline: true);
+    }
+
+    private void AppendPolyline(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color,
+        double width, string? dash, bool hairline)
     {
         var points = BuildPointsString(xPoints, yPoints);
         var el = new XElement("polyline",
             new XAttribute("points", points),
             new XAttribute("stroke", ToSvgColor(color)),
             new XAttribute("stroke-width", Fmt(width)),
-            new XAttribute("stroke-linecap", "round"),
+            new XAttribute("stroke-linecap", hairline ? "butt" : "round"),
             new XAttribute("stroke-linejoin", "round"),
             new XAttribute("fill", "none"));
         AddOpacity(el, color);
-        var dash = GetDashArray(style);
+        if (hairline) el.Add(new XAttribute("vector-effect", "non-scaling-stroke"));
         if (dash != null) el.Add(new XAttribute("stroke-dasharray", dash));
         Append(el);
     }
@@ -414,7 +444,22 @@ public sealed class SvgRenderContext : IRenderContext
         el.Add(new XAttribute("dominant-baseline", "auto"));
 
         AddOpacity(el, color);
-        el.Add(text);
+        var position = 0;
+        foreach (var range in options.Overlines)
+        {
+            var (start, length) = range.GetOffsetAndLength(text.Length);
+            if (position < start) el.Add(text[position..start]);
+            position = start + length;
+            var span = start == 0 && position == text.Length ? el : new XElement("tspan");
+            // The declaring element paints the decoration. Its child paints the glyphs with
+            // normal weight. SVG viewers can ignore CSS text-decoration-thickness on SVG text.
+            span.SetAttributeValue("text-decoration", "overline");
+            span.SetAttributeValue("stroke", ToSvgColor(color));
+            span.SetAttributeValue("stroke-width", "0.08em");
+            span.Add(new XText(string.Empty), new XElement("tspan", new XAttribute("stroke", "none"), text[start..position]));
+            if (span != el) el.Add(span);
+        }
+        if (position < text.Length) el.Add(text[position..]);
         Append(el);
     }
 
@@ -470,6 +515,15 @@ public sealed class SvgRenderContext : IRenderContext
             new XAttribute("width", Fmt(width)),
             new XAttribute("height", Fmt(height)),
             new XAttribute("href", $"data:{mime};base64,{base64}"));
+        if (_monochrome is uint color)
+        {
+            var id = $"image-tint-{color:X8}";
+            if (!_root.Elements("filter").Any(f => (string?)f.Attribute("id") == id))
+                _root.AddFirst(new XElement("filter", new XAttribute("id", id),
+                    new XElement("feFlood", new XAttribute("flood-color", ToSvgColor(color))),
+                    new XElement("feComposite", new XAttribute("in2", "SourceGraphic"), new XAttribute("operator", "in"))));
+            el.SetAttributeValue("filter", $"url(#{id})");
+        }
         Append(el);
     }
 

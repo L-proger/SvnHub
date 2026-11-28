@@ -52,8 +52,20 @@ public sealed class SchComponent : ISchComponent
     /// <inheritdoc />
     public string? Description { get; set; }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The component's comment: on read, the raw text of its <c>Comment</c> parameter. Altium
+    /// usually stores a reference here, such as <c>=Value</c> or <c>=Part Number</c>; use
+    /// <see cref="GetResolvedComment"/> for the text Altium displays.
+    /// </summary>
     public string? Comment { get; set; }
+
+    /// <summary>
+    /// The reference designator: the value of the <c>Designator</c> parameter (for example
+    /// <c>"R1"</c>, or <c>"R?"</c> before annotation), or <c>null</c> when there is none. In a
+    /// multi-channel design this is the logical designator shared by every channel; see
+    /// <see cref="Project.ProjectHierarchy"/> for the physical one (e.g. <c>"R1_CH2"</c>).
+    /// </summary>
+    public string? Designator => GetParameterValue("Designator") is { Length: > 0 } designator ? designator : null;
 
     /// <inheritdoc />
     public string? DesignatorPrefix { get; set; }
@@ -65,6 +77,9 @@ public sealed class SchComponent : ISchComponent
     /// Location of the component.
     /// </summary>
     public CoordPoint Location { get; set; }
+
+    /// <summary>Drawing order of this placed symbol on its sheet, or -1 if unassigned.</summary>
+    public int IndexInSheet { get; set; } = -1;
 
     /// <summary>
     /// Component orientation (0=0, 1=90, 2=180, 3=270 degrees).
@@ -117,9 +132,24 @@ public sealed class SchComponent : ISchComponent
     public string? DesignItemId { get; set; }
 
     /// <summary>
-    /// Component kind (0=Standard, 1=Mechanical, etc.).
+    /// The legacy component kind (the <c>COMPONENTKIND</c> key; 0=Standard, 1=Mechanical, etc.).
+    /// Newer Altium versions leave this at 0 and store the real kind in
+    /// <see cref="ComponentKindVersion2"/>; read <see cref="ComponentType"/> for the effective value.
     /// </summary>
     public int ComponentKind { get; set; }
+
+    /// <summary>
+    /// The component kind from the <c>COMPONENTKINDVERSION2</c> key, or <c>null</c> when the record
+    /// has none. Altium writes it for kinds the legacy key cannot hold, such as
+    /// <see cref="Models.ComponentType.StandardNoBom"/>.
+    /// </summary>
+    public int? ComponentKindVersion2 { get; set; }
+
+    /// <summary>
+    /// The effective component type: <see cref="ComponentKindVersion2"/> when present, otherwise
+    /// <see cref="ComponentKind"/>. Use <see cref="ComponentTypeExtensions.IsInBom"/> to decide BOM inclusion.
+    /// </summary>
+    public ComponentType ComponentType => (ComponentType)(ComponentKindVersion2 ?? ComponentKind);
 
     /// <summary>
     /// Whether colors are overridden.
@@ -422,13 +452,31 @@ public sealed class SchComponent : ISchComponent
     public IReadOnlyList<ISchImplementation> Implementations => _implementations;
     private readonly List<SchImplementation> _implementations = new();
 
+    /// <summary>The active PCB footprint name, or the first PCB model for files without an active flag.</summary>
+    public string? CurrentFootprint => _implementations
+        .Where(i => string.Equals(i.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(i.ModelType, "PCB", StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(i => i.IsCurrent)
+        .FirstOrDefault()?.ModelName;
+
     /// <summary>
-    /// Adds an implementation to the component.
+    /// Adds an implementation link (e.g. a <c>PCBLIB</c> footprint model) to the component.
     /// </summary>
-    internal void AddImplementation(SchImplementation implementation) => _implementations.Add(implementation);
+    public void AddImplementation(SchImplementation implementation) => _implementations.Add(implementation);
 
     /// <inheritdoc />
     public CoordRect Bounds
+    {
+        get
+        {
+            var bounds = BodyBounds;
+            foreach (var param in _parameters) bounds = bounds.Union(param.Bounds);
+            return bounds;
+        }
+    }
+
+    /// <summary>Bounds of the symbol graphics and leads, excluding attached parameter text.</summary>
+    public CoordRect BodyBounds
     {
         get
         {
@@ -447,7 +495,6 @@ public sealed class SchComponent : ISchComponent
             foreach (var pie in _pies) bounds = bounds.Union(pie.Bounds);
             foreach (var netLabel in _netLabels) bounds = bounds.Union(netLabel.Bounds);
             foreach (var junction in _junctions) bounds = bounds.Union(junction.Bounds);
-            foreach (var param in _parameters) bounds = bounds.Union(param.Bounds);
             foreach (var textFrame in _textFrames) bounds = bounds.Union(textFrame.Bounds);
             foreach (var image in _images) bounds = bounds.Union(image.Bounds);
             foreach (var symbol in _symbols) bounds = bounds.Union(symbol.Bounds);
@@ -665,6 +712,99 @@ public sealed class SchComponent : ISchComponent
     }
 
     bool ISchComponent.RemoveParameter(ISchParameter parameter) => parameter is SchParameter p && _parameters.Remove(p);
+
+    /// <summary>
+    /// Returns the first parameter with the given name (compared case-insensitively, as Altium
+    /// does), or <c>null</c>.
+    /// </summary>
+    public SchParameter? FindParameter(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var parameter in _parameters)
+        {
+            if (string.Equals(parameter.Name, name, StringComparison.OrdinalIgnoreCase))
+                return parameter;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Returns the raw value of the first parameter with the given name (case-insensitive), or
+    /// <c>null</c> when the component has no such parameter.
+    /// </summary>
+    public string? GetParameterValue(string name) => FindParameter(name)?.Value;
+
+    /// <summary>
+    /// Returns a parameter's value with any parameter reference resolved (see
+    /// <see cref="ResolveParameterText"/>), or <c>null</c> when the component has no such parameter.
+    /// </summary>
+    /// <param name="name">The parameter name (case-insensitive).</param>
+    /// <param name="sheet">The sheet the component is placed on; its parameters are the second lookup scope.</param>
+    /// <param name="project">The project; its parameters are the third lookup scope.</param>
+    public string? GetResolvedParameterValue(string name, SchDocument? sheet = null, Project.AltiumProject? project = null) =>
+        ResolveParameterText(GetParameterValue(name), sheet, project);
+
+    /// <summary>
+    /// Returns <see cref="Comment"/> (or, when it is unset, the <c>Comment</c> parameter) with its
+    /// parameter reference resolved: a comment of <c>=Value</c> becomes the value of the
+    /// component's <c>Value</c> parameter.
+    /// </summary>
+    /// <param name="sheet">The sheet the component is placed on; its parameters are the second lookup scope.</param>
+    /// <param name="project">The project; its parameters are the third lookup scope.</param>
+    public string? GetResolvedComment(SchDocument? sheet = null, Project.AltiumProject? project = null) =>
+        ResolveParameterText(Comment ?? GetParameterValue("Comment"), sheet, project);
+
+    /// <summary>
+    /// Resolves an Altium parameter reference. A text of the form <c>=Name</c> stands for the value
+    /// of the parameter called <c>Name</c>, looked up on this component, then among the
+    /// <paramref name="sheet"/>'s parameters, then among the <paramref name="project"/>'s parameters
+    /// (each case-insensitively). A referenced value that is itself a reference is followed. Any
+    /// other text, or a reference that cannot be resolved, is returned unchanged.
+    /// </summary>
+    public string? ResolveParameterText(string? text, SchDocument? sheet = null, Project.AltiumProject? project = null) =>
+        ParameterReference.Resolve(text, name =>
+            GetParameterValue(name)
+            ?? FindValue(sheet?.Parameters, name)
+            ?? project?.Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))?.Value);
+
+    /// <summary>
+    /// Returns a parameter's value with any parameter reference resolved against this component and
+    /// then <paramref name="scope"/>, as <see cref="GetResolvedParameterValue(string, SchDocument?, Project.AltiumProject?)"/>
+    /// does, but with the sheet's and project's parameters already indexed.
+    /// </summary>
+    public string? GetResolvedParameterValue(string name, ParameterScope scope) =>
+        ResolveParameterText(GetParameterValue(name), scope);
+
+    /// <summary>
+    /// Returns the comment with its parameter reference resolved against this component and then
+    /// <paramref name="scope"/>, as <see cref="GetResolvedComment(SchDocument?, Project.AltiumProject?)"/>
+    /// does, but with the sheet's and project's parameters already indexed: build one
+    /// <see cref="ParameterScope"/> per sheet to resolve many components.
+    /// </summary>
+    public string? GetResolvedComment(ParameterScope scope) =>
+        ResolveParameterText(Comment ?? GetParameterValue("Comment"), scope);
+
+    /// <summary>
+    /// Resolves a parameter reference against this component and then <paramref name="scope"/>, as
+    /// <see cref="ResolveParameterText(string?, SchDocument?, Project.AltiumProject?)"/> does.
+    /// </summary>
+    public string? ResolveParameterText(string? text, ParameterScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return ParameterReference.Resolve(text, name => GetParameterValue(name) ?? scope.Find(name));
+    }
+
+    private static string? FindValue(IReadOnlyList<ISchParameter>? parameters, string name)
+    {
+        if (parameters is null)
+            return null;
+        foreach (var parameter in parameters)
+        {
+            if (string.Equals(parameter.Name, name, StringComparison.OrdinalIgnoreCase))
+                return parameter.Value;
+        }
+        return null;
+    }
 
     /// <summary>
     /// Creates a fluent builder for a new component.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-11.9.0}"
+VERSION="${1:-11.12.0}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/src/SvnHub.Web/wwwroot/lib/highlightjs"
 
@@ -24,6 +24,7 @@ fi
 
 mkdir -p "$DEST/languages" "$DEST/styles"
 cp -f "$BUILD/highlight.min.js" "$DEST/highlight.min.js"
+cp -f "$BUILD/../LICENSE" "$DEST/LICENSE"
 cp -f "$BUILD/styles/github-dark.min.css" "$DEST/styles/github-dark.min.css"
 
 cp -f "$BUILD/languages/"*.min.js "$DEST/languages/"

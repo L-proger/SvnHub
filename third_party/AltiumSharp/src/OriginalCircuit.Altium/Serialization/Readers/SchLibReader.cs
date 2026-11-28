@@ -72,6 +72,19 @@ public sealed class SchLibReader
 {
     private readonly Dictionary<string, string> _sectionKeys = new(StringComparer.OrdinalIgnoreCase);
     private List<AltiumDiagnostic> _diagnostics = new();
+    private readonly AltiumReaderOptions _options;
+
+    /// <summary>Creates a reader with <see cref="AltiumReaderOptions.Default"/>.</summary>
+    public SchLibReader() : this(null)
+    {
+    }
+
+    /// <summary>Creates a reader with the given options (<see cref="AltiumReaderOptions.Default"/> when <c>null</c>).</summary>
+    public SchLibReader(AltiumReaderOptions? options)
+    {
+        _options = options ?? AltiumReaderOptions.Default;
+    }
+
 
     /// <summary>
     /// Reads a SchLib file from the specified path.
@@ -103,14 +116,26 @@ public sealed class SchLibReader
     /// <returns>The parsed schematic library.</returns>
     /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
     /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
-    public SchLibrary Read(Stream stream)
+    public SchLibrary Read(Stream stream) => Read(stream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a SchLib file from a stream, checking <paramref name="cancellationToken"/> between
+    /// streams and records.
+    /// </summary>
+    /// <param name="stream">A readable stream containing compound file data. The stream is not closed.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
+    public SchLibrary Read(Stream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var accessor = CompoundFileAccessor.Open(stream, leaveOpen: true);
-            return Read(accessor);
+            return Read(accessor, cancellationToken);
         }
-        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException and not OperationCanceledException)
         {
             throw new AltiumCorruptFileException($"Failed to read SchLib file: {ex.Message}", innerException: ex);
         }
@@ -123,9 +148,11 @@ public sealed class SchLibReader
         var library = new SchLibrary();
 
         // Read section keys mapping
+        cancellationToken.ThrowIfCancellationRequested();
         ReadSectionKeys(accessor, library);
 
         // Read file header to get component list
+        cancellationToken.ThrowIfCancellationRequested();
         var componentNames = ReadFileHeader(accessor, library);
 
         // Read each component
@@ -158,7 +185,7 @@ public sealed class SchLibReader
         if (data.Length == 0)
             return;
 
-        var imageDataList = ParseStorageImageData(data, _diagnostics);
+        var imageDataList = ParseStorageImageData(data, _diagnostics, budget: new PayloadBudget(_options, _diagnostics));
         if (imageDataList == null || imageDataList.Count == 0)
             return;
 
@@ -727,7 +754,7 @@ public sealed class SchLibReader
 
         while (start < span.Length)
         {
-            if (span[start] == '|')
+            while (start < span.Length && span[start] == '|')
                 start++;
 
             if (start >= span.Length)
@@ -782,6 +809,7 @@ public sealed class SchLibReader
         component.LibReference = dto.LibReference;
         component.DesignItemId = dto.DesignItemId;
         component.ComponentKind = dto.ComponentKind;
+        component.ComponentKindVersion2 = ReadComponentKindVersion2(parameters);
         component.OverrideColors = dto.OverrideColors;
         component.Color = dto.Color;
         component.AreaColor = dto.AreaColor;
@@ -839,6 +867,9 @@ public sealed class SchLibReader
     /// Parses the PinFrac auxiliary stream data to extract fractional coordinate values.
     /// Returns a dictionary keyed by pin index with (x, y, length) fractional values.
     /// </summary>
+    // The most a per-pin record (fractional coordinates, symbol line widths) may inflate to.
+    private const int MaxPinRecordBytes = 1024 * 1024;
+
     private Dictionary<int, (int x, int y, int length)>? ParsePinFracData(byte[]? rawData)
     {
         if (rawData == null || rawData.Length == 0)
@@ -889,11 +920,9 @@ public sealed class SchLibReader
                 {
                     try
                     {
-                        using var compressedMs = new MemoryStream(compressedData);
-                        using var zlibStream = new ZLibStream(compressedMs, CompressionMode.Decompress);
-                        using var decompressedMs = new MemoryStream();
-                        zlibStream.CopyTo(decompressedMs);
-                        var decompressed = decompressedMs.ToArray();
+                        // Three Int32s; a record that inflates to far more is damaged.
+                        var decompressed = Inflater.Inflate(compressedData, MaxPinRecordBytes)
+                            ?? throw new InvalidDataException("Pin record inflates past its limit.");
 
                         if (decompressed.Length >= 12 && int.TryParse(pinIndexStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx))
                         {
@@ -976,11 +1005,9 @@ public sealed class SchLibReader
                 {
                     try
                     {
-                        using var compressedMs = new MemoryStream(compressedData);
-                        using var zlibStream = new ZLibStream(compressedMs, CompressionMode.Decompress);
-                        using var decompressedMs = new MemoryStream();
-                        zlibStream.CopyTo(decompressedMs);
-                        var decompressed = decompressedMs.ToArray();
+                        // A small parameter block; a record that inflates to far more is damaged.
+                        var decompressed = Inflater.Inflate(compressedData, MaxPinRecordBytes)
+                            ?? throw new InvalidDataException("Pin record inflates past its limit.");
 
                         // Parse decompressed data as Unicode parameter block:
                         // int32 innerSize + UTF-16LE string data
@@ -1042,7 +1069,7 @@ public sealed class SchLibReader
             SchRecordType.Junction => CreateJunction(parameters),
             SchRecordType.Designator => CreateParameter(parameters),
             SchRecordType.Parameter => CreateParameter(parameters),
-            SchRecordType.TextFrame => CreateTextFrame(parameters),
+            SchRecordType.TextFrame => CreateTextFrame(parameters, ToParameterCollection(parameters)),
             SchRecordType.Image => CreateImage(parameters),
             SchRecordType.Symbol => CreateSymbol(parameters),
             SchRecordType.EllipticalArc => CreateEllipticalArc(parameters),
@@ -1084,14 +1111,18 @@ public sealed class SchLibReader
     /// header block (C-string params) + entries (0xD0 tag, name, zlib data).
     /// Returns a list of raw image byte arrays in order.
     /// </summary>
-    internal static List<byte[]>? ParseStorageImageData(byte[] rawData, List<AltiumDiagnostic>? diagnostics = null)
+    // One entry per embedded image, in order; null for an image whose data was left out (skipped,
+    // past a limit, or damaged), so the images after it still get their own data.
+    internal static List<byte[]?>? ParseStorageImageData(byte[] rawData, List<AltiumDiagnostic>? diagnostics = null,
+        CancellationToken cancellationToken = default, PayloadBudget? budget = null)
     {
         if (rawData.Length == 0)
             return null;
+        budget ??= new PayloadBudget(AltiumReaderOptions.Default, diagnostics);
 
         try
         {
-            var result = new List<byte[]>();
+            var result = new List<byte[]?>();
             using var ms = new MemoryStream(rawData);
             using var reader = new BinaryFormatReader(ms, leaveOpen: true);
 
@@ -1103,6 +1134,7 @@ public sealed class SchLibReader
             var entryIndex = 0;
             while (reader.HasMore)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var sizeHeader = reader.ReadInt32();
                 var blockSize = sizeHeader & 0x00FFFFFF;
                 if (blockSize <= 0) break;
@@ -1120,29 +1152,35 @@ public sealed class SchLibReader
 
                 // Compressed data block: int32 size + zlib data
                 var compressedSize = reader.ReadInt32();
-                if (compressedSize <= 0 || compressedSize > 100_000_000)
+                if (compressedSize <= 0 || compressedSize > 100_000_000 || compressedSize > reader.Length - reader.Position)
                 {
-                    reader.Skip((int)(blockSize - (reader.Position - blockStart)));
+                    reader.Skip((int)Math.Min(blockSize - (reader.Position - blockStart), reader.Length - reader.Position));
+                    result.Add(null);
                     entryIndex++;
                     continue;
                 }
 
-                var compressedData = new byte[compressedSize];
-                reader.ReadExact(compressedData);
-
-                // Decompress zlib data → raw image bytes
-                try
+                if (!budget.ReadsPayloads)
                 {
-                    using var compressedMs = new MemoryStream(compressedData);
-                    using var zlibStream = new ZLibStream(compressedMs, CompressionMode.Decompress);
-                    using var decompressedMs = new MemoryStream();
-                    zlibStream.CopyTo(decompressedMs);
-                    result.Add(decompressedMs.ToArray());
+                    reader.Skip(compressedSize);
+                    result.Add(null);
                 }
-                catch (InvalidDataException)
+                else
                 {
-                    // Corrupted compressed data; skip this entry
-                    diagnostics?.Add(new AltiumDiagnostic(DiagnosticSeverity.Warning, $"Corrupted compressed data at entry {entryIndex}", "Storage"));
+                    var compressedData = new byte[compressedSize];
+                    reader.ReadExact(compressedData);
+
+                    // Decompress zlib data → raw image bytes
+                    try
+                    {
+                        result.Add(budget.Inflate(compressedData, $"Embedded image {entryIndex}", "Storage"));
+                    }
+                    catch (InvalidDataException)
+                    {
+                        // Corrupted compressed data; skip this entry
+                        result.Add(null);
+                        diagnostics?.Add(new AltiumDiagnostic(DiagnosticSeverity.Warning, $"Corrupted compressed data at entry {entryIndex}", "Storage"));
+                    }
                 }
 
                 // Ensure we advance to end of block
@@ -1178,6 +1216,15 @@ public sealed class SchLibReader
         }
         return ParameterCollection.Parse(sb.ToString());
     }
+
+    /// <summary>
+    /// Reads a component record's optional <c>COMPONENTKINDVERSION2</c> key, or <c>null</c> when absent.
+    /// Read here rather than through the DTO because the generator maps a missing int to 0, and
+    /// absence must stay distinguishable so the writer can leave the key out.
+    /// </summary>
+    internal static int? ReadComponentKindVersion2(Dictionary<string, string> parameters) =>
+        parameters.TryGetValue("COMPONENTKINDVERSION2", out var value) &&
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var kind) ? kind : null;
 
     private static SchPin CreatePin(Dictionary<string, string> parameters)
     {
@@ -1259,7 +1306,7 @@ public sealed class SchLibReader
         {
             Start = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             End = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
-            Width = LineWidthFromIndex(dto.LineWidth),
+            Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             Color = dto.Color,
             LineStyle = dto.LineStyle,
             AreaColor = dto.AreaColor,
@@ -1284,7 +1331,7 @@ public sealed class SchLibReader
         {
             Corner1 = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
-            LineWidth = LineWidthFromIndex(dto.LineWidth),
+            LineWidth = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             IsFilled = dto.IsSolid,
             IsTransparent = dto.Transparent,
             LineStyle = dto.LineStyleExt != 0 ? dto.LineStyleExt : dto.LineStyle,
@@ -1336,7 +1383,6 @@ public sealed class SchLibReader
         var dto = SchWireDto.FromParameters(paramCollection);
 
         var wire = SchWire.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color)
             .Style((SchLineStyle)dto.LineStyle);
 
@@ -1361,6 +1407,7 @@ public sealed class SchLibReader
         }
 
         var result = wire.Build();
+        result.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         result.AreaColor = dto.AreaColor;
         result.IsSolid = dto.IsSolid;
         result.IsTransparent = dto.Transparent;
@@ -1384,7 +1431,6 @@ public sealed class SchLibReader
         var dto = SchPolylineDto.FromParameters(paramCollection);
 
         var polyline = SchPolyline.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color)
             .Style((SchLineStyle)dto.LineStyle);
 
@@ -1409,6 +1455,7 @@ public sealed class SchLibReader
         }
 
         var polylineResult = polyline.Build();
+        polylineResult.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         polylineResult.StartLineShape = dto.StartLineShape;
         polylineResult.EndLineShape = dto.EndLineShape;
         polylineResult.LineShapeSize = dto.LineShapeSize;
@@ -1482,7 +1529,7 @@ public sealed class SchLibReader
             Radius = CoordFromDxp(dto.Radius, dto.RadiusFrac),
             StartAngle = dto.StartAngle,
             EndAngle = dto.EndAngle,
-            LineWidth = dto.LineWidth,
+            Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             Color = dto.Color,
             AreaColor = dto.AreaColor,
             OwnerIndex = dto.OwnerIndex,
@@ -1503,7 +1550,6 @@ public sealed class SchLibReader
         var dto = SchBezierDto.FromParameters(paramCollection);
 
         var bezier = SchBezier.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color);
 
         // Read control points from raw parameters
@@ -1524,6 +1570,7 @@ public sealed class SchLibReader
         }
 
         var bezierResult = bezier.Build();
+        bezierResult.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         bezierResult.AreaColor = dto.AreaColor;
         bezierResult.OwnerIndex = dto.OwnerIndex;
         bezierResult.IsNotAccessible = dto.IsNotAccessible;
@@ -1546,7 +1593,7 @@ public sealed class SchLibReader
         {
             Center = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             RadiusX = CoordFromDxp(dto.Radius, dto.RadiusFrac),
-            RadiusY = dto.SecondaryRadius != 0 ? CoordFromDxp(dto.SecondaryRadius, dto.SecondaryRadiusFrac) : CoordFromDxp(dto.Radius, dto.RadiusFrac),
+            RadiusY = CoordFromDxp(dto.SecondaryRadius, dto.SecondaryRadiusFrac),
             LineWidth = dto.LineWidth,
             Color = dto.Color,
             FillColor = dto.AreaColor,
@@ -1575,7 +1622,7 @@ public sealed class SchLibReader
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
             CornerRadiusX = CoordFromDxp(dto.CornerXRadius, dto.CornerXRadiusFrac),
             CornerRadiusY = CoordFromDxp(dto.CornerYRadius, dto.CornerYRadiusFrac),
-            LineWidth = dto.LineWidth,
+            StrokeWidth = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             LineStyle = dto.LineStyle,
             Color = dto.Color,
             FillColor = dto.AreaColor,
@@ -1675,11 +1722,7 @@ public sealed class SchLibReader
         var paramCollection = ToParameterCollection(parameters);
         var dto = SchParameterDto.FromParameters(paramCollection);
 
-        // The Text value is UTF-8 when its key carried the %UTF8% prefix; the dictionary keeps the
-        // raw key, so detect it here and decode the (otherwise Windows-1252-mis-decoded) value.
-        var isUtf8 = parameters.ContainsKey("%UTF8%Text");
-        var value = dto.Text ?? string.Empty;
-        if (isUtf8) value = AltiumEncoding.DecodeUtf8ParameterValue(value);
+        var (value, isUtf8) = ReadTextParameter(parameters, dto.Text);
 
         return new SchParameter
         {
@@ -1723,14 +1766,23 @@ public sealed class SchLibReader
         };
     }
 
-    private static SchTextFrame CreateTextFrame(Dictionary<string, string> parameters)
+    internal static (string Text, bool IsUtf8) ReadTextParameter(Dictionary<string, string> parameters, string? legacyText)
     {
-        var paramCollection = ToParameterCollection(parameters);
+        // A record can contain both spellings in either order. Only the marked value carries UTF-8 bytes.
+        return parameters.TryGetValue("%UTF8%TEXT", out var utf8Text)
+            ? (AltiumEncoding.DecodeUtf8ParameterValue(utf8Text), true)
+            : (legacyText ?? string.Empty, false);
+    }
+
+    internal static SchTextFrame CreateTextFrame(Dictionary<string, string> parameters, ParameterCollection paramCollection)
+    {
         var dto = SchTextFrameDto.FromParameters(paramCollection);
+        var (text, isUtf8) = ReadTextParameter(parameters, dto.Text);
 
         return new SchTextFrame
         {
-            Text = dto.Text ?? string.Empty,
+            Text = text,
+            TextIsUtf8 = isUtf8,
             Corner1 = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
             Orientation = dto.Orientation,
@@ -2292,23 +2344,6 @@ public sealed class SchLibReader
     /// So 1 DXP = 100,000 raw. The optional frac parameter adds sub-DXP precision.
     /// </summary>
     private static Coord CoordFromDxp(int dxpValue, int frac = 0) => Coord.FromRaw(dxpValue * 100_000 + frac);
-
-    // Line width values in internal units
-    // These correspond to Small (0), Medium (1), Large (2) line styles
-    private static readonly Coord[] LineWidths =
-    {
-        Coord.FromMils(1),   // 0 = Small
-        Coord.FromMils(2),   // 1 = Medium
-        Coord.FromMils(4),   // 2 = Large
-        Coord.FromMils(6)    // 3 = Largest
-    };
-
-    private static Coord LineWidthFromIndex(int index)
-    {
-        return index >= 0 && index < LineWidths.Length
-            ? LineWidths[index]
-            : LineWidths[0];
-    }
 
     private static bool TryParseCoord(string value, out Coord result)
     {

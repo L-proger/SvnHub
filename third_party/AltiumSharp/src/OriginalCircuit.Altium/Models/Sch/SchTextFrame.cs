@@ -31,6 +31,9 @@ public sealed class SchTextFrame : ISchTextFrame
     /// <inheritdoc />
     public string Text { get; set; } = string.Empty;
 
+    /// <summary>Whether the source record used the %UTF8%Text field.</summary>
+    internal bool TextIsUtf8 { get; set; }
+
     /// <summary>
     /// Text orientation.
     /// </summary>

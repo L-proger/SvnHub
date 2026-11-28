@@ -24,6 +24,7 @@ public sealed class FileModel : PageModel
     private readonly SettingsService _settings;
     private readonly SvnHubOptions _options;
     private readonly AltiumPreviewRenderer _altiumPreview;
+    private readonly AltiumProjectBomLoader _altiumProjects;
     private readonly InteractiveBomHtmlBuilder _interactiveBomHtml;
     private readonly RepositoryExternalReferenceService _externalReferences;
 
@@ -36,6 +37,7 @@ public sealed class FileModel : PageModel
         SettingsService settings,
         SvnHubOptions options,
         AltiumPreviewRenderer altiumPreview,
+        AltiumProjectBomLoader altiumProjects,
         InteractiveBomHtmlBuilder interactiveBomHtml,
         RepositoryExternalReferenceService externalReferences)
     {
@@ -47,6 +49,7 @@ public sealed class FileModel : PageModel
         _settings = settings;
         _options = options;
         _altiumPreview = altiumPreview;
+        _altiumProjects = altiumProjects;
         _interactiveBomHtml = interactiveBomHtml;
         _externalReferences = externalReferences;
     }
@@ -652,7 +655,11 @@ public sealed class FileModel : PageModel
             var previewSide = string.Equals(side, "bottom", StringComparison.OrdinalIgnoreCase)
                 ? AltiumPreviewSide.Bottom
                 : AltiumPreviewSide.Top;
-            var svg = await _altiumPreview.RenderSvgAsync(bytes, Path, previewSide, cancellationToken);
+            var project = AltiumPreviewFileClassifier.GetKind(Path) == AltiumPreviewKind.SchematicDocument
+                ? await _altiumProjects.FindProjectForDocumentAsync(repo.LocalPath, repo.Id, userId.Value, Path,
+                    effectiveRev, maxServeBytes, cancellationToken)
+                : null;
+            var svg = await _altiumPreview.RenderSvgAsync(bytes, Path, previewSide, cancellationToken, project);
 
             Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Content(svg, "image/svg+xml; charset=utf-8");

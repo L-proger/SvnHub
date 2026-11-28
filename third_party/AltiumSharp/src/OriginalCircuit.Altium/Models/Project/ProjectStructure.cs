@@ -76,6 +76,13 @@ public sealed class ProjectSheetNode
     /// <summary><c>true</c> when this node was pruned because it would re-enter a document already on its ancestor chain.</summary>
     public bool IsCycle { get; internal set; }
 
+    /// <summary>
+    /// <c>true</c> when some of this node's descendants are missing because
+    /// <see cref="ProjectStructure.BuildTree(int)"/> reached its node limit. The root and every node on
+    /// the path to where the tree was cut are marked.
+    /// </summary>
+    public bool IsTruncated { get; internal set; }
+
     /// <inheritdoc/>
     public override string ToString() =>
         $"{(Designator is null ? "" : Designator + " -> ")}{FileName}" + (Children.Count > 0 ? $" ({Children.Count} children)" : "");
@@ -84,13 +91,16 @@ public sealed class ProjectSheetNode
 /// <summary>
 /// The parsed contents of a <c>.PrjPcbStructure</c> file: the project's compiled logical document
 /// structure (which schematic sheet symbols instantiate which child sheets). The raw
-/// <see cref="Records"/> preserve the file byte-for-byte; <see cref="BuildTree"/> turns them into a
+/// <see cref="Records"/> preserve the file byte-for-byte; <see cref="BuildTree()"/> turns them into a
 /// navigable hierarchy.
 /// </summary>
 public sealed class ProjectStructure
 {
     /// <summary>The records exactly as they appear in the file, in order.</summary>
     public List<ProjectStructureRecord> Records { get; } = new();
+
+    // Read from bytes that were not UTF-8, so written back as Windows-1252.
+    internal bool IsWindows1252 { get; set; }
 
     /// <summary>The top-level document file name (the <c>Record=TopLevelDocument</c> entry), or <c>null</c>.</summary>
     public string? TopLevelDocument
@@ -104,15 +114,31 @@ public sealed class ProjectStructure
         }
     }
 
+    /// <summary>The number of nodes <see cref="BuildTree()"/> builds at most.</summary>
+    public const int DefaultMaxTreeNodes = 100_000;
+
+    /// <summary>
+    /// Builds the logical sheet hierarchy from <see cref="Records"/>, with at most
+    /// <see cref="DefaultMaxTreeNodes"/> nodes (see <see cref="BuildTree(int)"/>).
+    /// </summary>
+    /// <returns>The root node, or <c>null</c> when there is no top-level document record.</returns>
+    public ProjectSheetNode? BuildTree() => BuildTree(DefaultMaxTreeNodes);
+
     /// <summary>
     /// Builds the logical sheet hierarchy from <see cref="Records"/>. The root is the top-level
     /// document; each sheet's children are the sheet-symbol records whose <c>SourceDocument</c>
     /// equals that sheet's document. Re-entrant references (a document appearing on its own ancestor
-    /// chain) are pruned and flagged via <see cref="ProjectSheetNode.IsCycle"/>.
+    /// chain) are pruned and flagged via <see cref="ProjectSheetNode.IsCycle"/>. The tree is built
+    /// without recursion, so any depth is safe, and stops after <paramref name="maxNodes"/> nodes
+    /// (depth-first), because a small file whose sheets each place another several times describes
+    /// an exponentially large tree; the nodes whose descendants were cut off are flagged via
+    /// <see cref="ProjectSheetNode.IsTruncated"/>.
     /// </summary>
+    /// <param name="maxNodes">The most nodes to build, including the root; at least 1.</param>
     /// <returns>The root node, or <c>null</c> when there is no top-level document record.</returns>
-    public ProjectSheetNode? BuildTree()
+    public ProjectSheetNode? BuildTree(int maxNodes)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxNodes, 1);
         // Group sheet-symbol records by their parent document.
         var childrenByParent = new Dictionary<string, List<ProjectStructureRecord>>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in Records)
@@ -131,8 +157,45 @@ public sealed class ProjectStructure
         if (string.IsNullOrEmpty(topDoc))
             return null;
 
+        // Depth-first with an explicit stack of (node, index of its next child record), in the order
+        // the records list the children.
         var root = new ProjectSheetNode(topDoc, null, TopSheetNumber());
-        AddChildren(root, childrenByParent, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { topDoc });
+        var nodes = 1;
+        var ancestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { topDoc };
+        var stack = new Stack<(ProjectSheetNode Node, List<ProjectStructureRecord>? Children, int Next)>();
+        stack.Push((root, childrenByParent.GetValueOrDefault(topDoc), 0));
+        while (stack.Count > 0)
+        {
+            var (node, children, next) = stack.Pop();
+            if (children is null || next >= children.Count)
+            {
+                if (stack.Count > 0)
+                    ancestors.Remove(node.FileName);
+                continue;
+            }
+            stack.Push((node, children, next + 1));
+
+            var rec = children[next];
+            var childDoc = rec.FileName;
+            if (string.IsNullOrEmpty(childDoc))
+                continue;
+            if (nodes >= maxNodes)
+            {
+                foreach (var open in stack)
+                    open.Node.IsTruncated = true;
+                break;
+            }
+
+            var child = new ProjectSheetNode(childDoc, rec.Designator, rec.SheetNumber);
+            node.Children.Add(child);
+            nodes++;
+            if (!ancestors.Add(childDoc))
+            {
+                child.IsCycle = true; // re-entrant reference: stop here
+                continue;
+            }
+            stack.Push((child, childrenByParent.GetValueOrDefault(childDoc), 0));
+        }
         return root;
     }
 
@@ -144,58 +207,79 @@ public sealed class ProjectStructure
         return null;
     }
 
-    private static void AddChildren(
-        ProjectSheetNode node,
-        Dictionary<string, List<ProjectStructureRecord>> childrenByParent,
-        HashSet<string> ancestors)
+    /// <summary>
+    /// Reads a <c>.PrjPcbStructure</c> file from a stream of its bytes: UTF-8 (with or without a
+    /// byte-order mark), or Windows-1252 when the bytes are not valid UTF-8, as for a file saved in
+    /// the ANSI code page. The stream is read to the end and not closed. Use this, or
+    /// <see cref="OriginalCircuit.Altium.AltiumLibrary.OpenProjectAsync(Stream, Stream?, CancellationToken)"/>,
+    /// to give a project opened from a stream its structure:
+    /// <c>project.Structure = ProjectStructure.Parse(structureStream)</c>.
+    /// </summary>
+    public static ProjectStructure Parse(Stream stream) => Parse(stream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a <c>.PrjPcbStructure</c> file from a stream, as <see cref="Parse(Stream)"/>, checking
+    /// <paramref name="cancellationToken"/> while it parses.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static ProjectStructure Parse(Stream stream, CancellationToken cancellationToken)
     {
-        if (!childrenByParent.TryGetValue(node.FileName, out var children))
-            return;
-
-        foreach (var rec in children)
-        {
-            var childDoc = rec.FileName;
-            if (string.IsNullOrEmpty(childDoc))
-                continue;
-
-            var child = new ProjectSheetNode(childDoc, rec.Designator, rec.SheetNumber);
-            node.Children.Add(child);
-
-            if (ancestors.Contains(childDoc))
-            {
-                child.IsCycle = true; // re-entrant reference — stop here to avoid infinite recursion
-                continue;
-            }
-
-            ancestors.Add(childDoc);
-            AddChildren(child, childrenByParent, ancestors);
-            ancestors.Remove(childDoc);
-        }
+        ArgumentNullException.ThrowIfNull(stream);
+        return Parse(Serialization.AltiumEncoding.ReadToEnd(stream, cancellationToken), cancellationToken);
     }
+
+    internal static ProjectStructure Parse(byte[] bytes) => Parse(bytes, CancellationToken.None);
+
+    internal static ProjectStructure Parse(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
+    {
+        var structure = Parse(Serialization.AltiumEncoding.DecodeText(bytes, out _, out var isWindows1252), cancellationToken);
+        structure.IsWindows1252 = isWindows1252;
+        return structure;
+    }
+
+    internal static ProjectStructure Parse(ArraySegment<byte> bytes, CancellationToken cancellationToken) =>
+        Parse(bytes.AsSpan(), cancellationToken);
+
+    internal static ProjectStructure Parse(byte[] bytes, CancellationToken cancellationToken) =>
+        Parse(bytes.AsSpan(), cancellationToken);
 
     /// <summary>
     /// Parses the text of a <c>.PrjPcbStructure</c> file into a <see cref="ProjectStructure"/>.
-    /// Blank lines are ignored; each non-blank line is one pipe-delimited record.
+    /// A leading byte-order mark is ignored, blank lines are ignored, and each other line is one
+    /// pipe-delimited record.
     /// </summary>
-    public static ProjectStructure Parse(string text)
+    public static ProjectStructure Parse(string text) => Parse(text, CancellationToken.None);
+
+    // Line by line and field by field over the text, so only the keys and values are allocated.
+    private static ProjectStructure Parse(string text, CancellationToken cancellationToken)
     {
         var structure = new ProjectStructure();
         if (string.IsNullOrEmpty(text))
             return structure;
+        var start = text[0] == '\ufeff' ? 1 : 0;
 
-        foreach (var rawLine in text.Split('\n'))
+        var keys = new Serialization.AltiumEncoding.KeyPool();
+        var lines = 0;
+        while (start <= text.Length)
         {
-            var line = rawLine.TrimEnd('\r');
+            if ((++lines & 0xFFF) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            var end = text.IndexOf('\n', start);
+            if (end < 0)
+                end = text.Length;
+            var line = text.AsSpan(start, end - start).TrimEnd('\r');
+            start = end + 1;
             if (line.Length == 0)
                 continue;
 
             var fields = new List<KeyValuePair<string, string>>();
-            foreach (var segment in line.Split('|'))
+            foreach (var range in line.Split('|'))
             {
+                var segment = line[range];
                 var eq = segment.IndexOf('=');
                 fields.Add(eq < 0
-                    ? new KeyValuePair<string, string>(segment, string.Empty)
-                    : new KeyValuePair<string, string>(segment[..eq], segment[(eq + 1)..]));
+                    ? new KeyValuePair<string, string>(segment.ToString(), string.Empty)
+                    : new KeyValuePair<string, string>(keys.Get(segment[..eq]), segment[(eq + 1)..].ToString()));
             }
             structure.Records.Add(new ProjectStructureRecord(fields));
         }

@@ -22,7 +22,7 @@ try {
         sigma@3.0.3 `
         graphology@0.26.0 `
         graphology-layout-forceatlas2@0.10.1 `
-        esbuild@0.28.1
+        esbuild@0.28.2
     if ($LASTEXITCODE -ne 0) {
         throw "npm install failed with exit code $LASTEXITCODE."
     }

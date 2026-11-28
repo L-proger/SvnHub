@@ -122,6 +122,10 @@ public interface IRenderContext
     void DrawPolyline(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color, double width,
         LineStyle style = LineStyle.Solid);
 
+    /// <summary>Draws a one-pixel polyline with a dash pattern in display pixels.</summary>
+    void DrawHairlinePolyline(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color,
+        LineStyle style = LineStyle.Solid) => DrawPolyline(xPoints, yPoints, color, 1, style);
+
     /// <summary>Draws a cubic bezier curve.</summary>
     /// <param name="x0">Start point X.</param>
     /// <param name="y0">Start point Y.</param>
@@ -217,6 +221,9 @@ public interface IRenderContext
 
     /// <summary>Restores the most recently saved graphics state from the stack.</summary>
     void RestoreState();
+
+    /// <summary>Draws a set of primitives in one RGB colour, preserving their individual opacity.</summary>
+    void DrawMonochrome(uint color, Action draw) => draw();
 
     /// <summary>
     /// Begins a named group of drawing operations. Vector backends (SVG) emit an addressable container

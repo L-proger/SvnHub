@@ -8,6 +8,12 @@ namespace OriginalCircuit.Altium.Models.Sch;
 /// </summary>
 public sealed class SchCompileMask
 {
+    /// <summary>A collapsed mask displays a corner marker and leaves the circuitry enabled.</summary>
+    public bool IsCollapsed { get; set; }
+
+    /// <summary>Normalized boundary used to test whether an object is inside the mask.</summary>
+    public CoordRect Bounds => new(Corner1, Corner2);
+
     /// <summary>First corner (location) of the mask rectangle.</summary>
     public CoordPoint Corner1 { get; set; }
 

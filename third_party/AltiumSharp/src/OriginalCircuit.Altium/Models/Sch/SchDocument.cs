@@ -138,6 +138,12 @@ public sealed class SchDocument : ISchDocument
     /// </summary>
     public string? FileName { get; set; }
 
+    /// <summary>File name of the owning project, including its extension, when supplied by the host.</summary>
+    public string? ProjectFileName { get; set; }
+
+    /// <summary>Net colour overrides supplied by the owning project, keyed by net name.</summary>
+    public IReadOnlyDictionary<string, int>? ProjectNetColors { get; set; }
+
     /// <summary>
     /// Source file full path when the document was read from a file.
     /// Used to resolve the <c>=DocumentFullPathAndName</c> title-block special string.
@@ -485,7 +491,7 @@ public sealed class SchDocument : ISchDocument
          + _sheetSymbols.Sum(s => s.Entries.Count)
          + _parameterSets.Sum(p => p.Parameters.Count)
          + _blankets.Sum(b => b.Parameters.Count)
-         + _templates.Sum(t => t.Primitives.Count);
+         + _templates.Sum(t => t.OwnedPrimitives.Count);
 
     /// <inheritdoc />
     public async ValueTask SaveAsync(string path, OriginalCircuit.Eda.Models.SaveOptions? options = null, CancellationToken cancellationToken = default)

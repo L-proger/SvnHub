@@ -24,9 +24,16 @@ public sealed class SchArc : ISchArc
     public double EndAngle { get; set; }
 
     /// <summary>
-    /// Line width (0=Small, 1=Medium, 2=Large).
+    /// Whole DXP units of stroke width (10 mils per unit).
     /// </summary>
-    public int LineWidth { get; set; }
+    public int LineWidth
+    {
+        get => Width.ToRaw() / 100_000;
+        set => Width = Coord.FromMils(value * 10.0);
+    }
+
+    /// <summary>Physical stroke width, including the fractional part stored in the file.</summary>
+    public Coord Width { get; set; }
 
     /// <summary>
     /// Arc color (RGB).
@@ -37,7 +44,7 @@ public sealed class SchArc : ISchArc
     EdaColor ISchArc.Color => AltiumColorHelper.BgrToEdaColor(Color);
 
     /// <inheritdoc />
-    Coord ISchArc.LineWidth => AltiumLineWidthHelper.IndexToCoord(LineWidth);
+    Coord ISchArc.LineWidth => Width;
 
     /// <summary>
     /// Fill/area color value.
@@ -91,7 +98,7 @@ public sealed class SchArc : ISchArc
 
     /// <inheritdoc />
     public CoordRect Bounds =>
-        ArcGeometry.Bounds(Center, Radius, StartAngle, EndAngle, AltiumLineWidthHelper.IndexToCoord(LineWidth) / 2);
+        ArcGeometry.Bounds(Center, Radius, StartAngle, EndAngle, Width / 2);
 
     /// <summary>
     /// Creates a fluent builder for a new arc.

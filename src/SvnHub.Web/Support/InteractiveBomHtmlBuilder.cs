@@ -13,7 +13,7 @@ public sealed partial class InteractiveBomHtmlBuilder
         WriteIndented = false,
     };
 
-    private const string InteractiveBomVersion = "v2.11.1";
+    private const string InteractiveBomVersion = "v2.12.0";
 
     private static readonly string[] DefaultShowFields = ["Value", "Footprint"];
     private static readonly string[] DefaultGroupFields = ["Value", "Footprint"];

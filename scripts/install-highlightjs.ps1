@@ -1,5 +1,5 @@
 Param(
-    [string]$Version = "11.9.0"
+    [string]$Version = "11.12.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +29,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $dest "styles") | Out-Null
 
     Copy-Item -Force (Join-Path $extracted "highlight.min.js") (Join-Path $dest "highlight.min.js")
+    Copy-Item -Force (Join-Path $tmp "cdn-release-$Version\LICENSE") (Join-Path $dest "LICENSE")
     Copy-Item -Force (Join-Path $extracted "styles\github-dark.min.css") (Join-Path $dest "styles\github-dark.min.css")
 
     Copy-Item -Force (Join-Path $extracted "languages\*.min.js") (Join-Path $dest "languages")

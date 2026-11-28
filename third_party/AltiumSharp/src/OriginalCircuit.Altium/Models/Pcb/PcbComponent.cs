@@ -16,6 +16,15 @@ public sealed class PcbComponent : IPcbComponent
     private readonly List<PcbRegion> _regions = new();
     private readonly List<PcbComponentBody> _componentBodies = new();
 
+    /// <summary>
+    /// The document this component belongs to, set when it is added via
+    /// <see cref="PcbDocument.AddComponent(PcbComponent)"/>. Lets <see cref="TranslateBy"/> reach the
+    /// component's document-level owned primitives (in a PcbDoc, only pads live in the component's own
+    /// child collections; silk/copper/courtyard/3D-body primitives live in the document's flat lists,
+    /// linked back by <c>ComponentIndex</c>). Null for a standalone footprint (e.g. a PcbLib component).
+    /// </summary>
+    internal PcbDocument? OwnerDocument { get; set; }
+
     /// <inheritdoc />
     public string Name { get; set; } = string.Empty;
 
@@ -48,6 +57,12 @@ public sealed class PcbComponent : IPcbComponent
 
     /// <summary>Second component-kind enum (the optional <c>COMPONENTKINDVERSION2</c> key); null when absent.</summary>
     public int? ComponentKindVersion2 { get; set; }
+
+    /// <summary>
+    /// The effective component type: <see cref="ComponentKindVersion2"/> when present, otherwise
+    /// <see cref="ComponentKind"/>, otherwise <see cref="Models.ComponentType.Standard"/>.
+    /// </summary>
+    public ComponentType ComponentType => (ComponentType)(ComponentKindVersion2 ?? ComponentKind ?? 0);
 
     /// <summary>Selection flag (transient; FALSE on disk).</summary>
     public bool Selection { get; set; }
@@ -266,9 +281,13 @@ public sealed class PcbComponent : IPcbComponent
     public int ReliefEntries { get; set; }
 
     /// <summary>
-    /// Rotation angle in degrees.
+    /// Rotation angle in degrees (counter-clockwise). This is metadata describing the footprint's
+    /// orientation; the owned primitives are stored in absolute coordinates, so the setter is
+    /// <see langword="internal"/> (used by the reader) to prevent silently desyncing the value from the
+    /// geometry. Use <see cref="RotateBy"/> / <see cref="SetRotation"/> to change orientation — they rotate
+    /// the geometry and update this together.
     /// </summary>
-    public double Rotation { get; set; }
+    public double Rotation { get; internal set; }
 
     /// <summary>
     /// Solder mask expansion.
@@ -538,6 +557,135 @@ public sealed class PcbComponent : IPcbComponent
     }
 
     bool IPcbComponent.RemoveRegion(IPcbRegion region) => region is PcbRegion r && _regions.Remove(r);
+
+    /// <summary>
+    /// Every primitive this component owns, as a single de-duplicated sequence: pads, tracks, vias, arcs,
+    /// text, fills, courtyard regions and 3D bodies — the typed primitives plus the shape-based
+    /// regions/bodies (where modern boards keep footprint courtyards and 3D bodies).
+    /// </summary>
+    /// <remarks>
+    /// This is a <em>computed view</em>, not stored state: it gathers the component's own child
+    /// collections together with the document-level primitives linked back to it by <c>ComponentIndex</c>.
+    /// A loaded PcbDoc keeps everything but pads in the document's flat lists, so this is the only complete
+    /// way to enumerate a placed footprint's geometry — e.g.
+    /// <c>component.Children.OfType&lt;PcbComponentBody&gt;()</c> for its 3D bodies, or
+    /// <c>CoordRect.Union(component.Children.Select(c =&gt; c.Bounds))</c> for its true extent. Re-evaluated
+    /// on each enumeration, so it always reflects the current document. Each primitive appears once, even
+    /// when it is present in both the child collection and the document's flat list (component pads).
+    /// </remarks>
+    public IEnumerable<IPrimitive> Children
+    {
+        get
+        {
+            var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            foreach (var pad in _pads) if (seen.Add(pad)) yield return pad;
+            foreach (var track in _tracks) if (seen.Add(track)) yield return track;
+            foreach (var via in _vias) if (seen.Add(via)) yield return via;
+            foreach (var arc in _arcs) if (seen.Add(arc)) yield return arc;
+            foreach (var text in _texts) if (seen.Add(text)) yield return text;
+            foreach (var fill in _fills) if (seen.Add(fill)) yield return fill;
+            foreach (var region in _regions) if (seen.Add(region)) yield return region;
+            foreach (var body in _componentBodies) if (seen.Add(body)) yield return body;
+
+            if (OwnerDocument is { } doc)
+            {
+                var index = doc.IndexOfComponent(this);
+                if (index >= 0)
+                    foreach (var primitive in doc.EnumerateOwnedPrimitives(index, seen))
+                        yield return primitive;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves the whole footprint by the given offset: shifts the component reference point
+    /// (<see cref="X"/>/<see cref="Y"/>) and every primitive in <see cref="Children"/> — pads, tracks,
+    /// vias, arcs, text, fills, courtyard regions and 3D bodies — so the footprint stays internally
+    /// consistent. Net and component assignments are preserved.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void TranslateBy(Coord dx, Coord dy)
+    {
+        X += dx;
+        Y += dy;
+        // Children is the single, de-duplicated owned set; translating it keeps the move and the view in
+        // lock-step (anything Children exposes, the move shifts). Children doesn't surface Translate on
+        // IPrimitive, so dispatch per concrete type.
+        foreach (var primitive in Children)
+            ApplyTranslate(primitive, dx, dy);
+    }
+
+    /// <summary>
+    /// Moves the whole footprint so its reference point (<see cref="X"/>/<see cref="Y"/>) sits at
+    /// <paramref name="origin"/>, shifting every owned primitive by the same offset. See
+    /// <see cref="TranslateBy"/>.
+    /// </summary>
+    /// <param name="origin">The new component reference point.</param>
+    public void MoveTo(CoordPoint origin) => TranslateBy(origin.X - X, origin.Y - Y);
+
+    /// <summary>
+    /// Rotates the whole footprint counter-clockwise by <paramref name="degrees"/> about
+    /// <paramref name="center"/> (the component reference point <see cref="X"/>/<see cref="Y"/> by default):
+    /// turns every primitive in <see cref="Children"/> — positions <em>and</em> per-primitive orientation
+    /// (pad/text/fill spin, arc angles, 3D-model 2D/Z rotation) — and updates <see cref="Rotation"/>, so the
+    /// geometry and the metadata stay consistent. Net and component assignments are preserved.
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="center">The pivot to rotate about; defaults to the component reference point.</param>
+    public void RotateBy(double degrees, CoordPoint? center = null)
+    {
+        var pivot = center ?? new CoordPoint(X, Y);
+        foreach (var primitive in Children)
+            ApplyRotate(primitive, degrees, pivot);
+
+        // Rotate the reference point about the pivot too (a no-op for the default pivot = (X, Y)).
+        var origin = new CoordPoint(X, Y).RotateAround(pivot, degrees);
+        X = origin.X;
+        Y = origin.Y;
+        Rotation = PcbRotation.Normalize360(Rotation + degrees);
+    }
+
+    /// <summary>
+    /// Sets the footprint's absolute orientation to <paramref name="degrees"/> by rotating it about the
+    /// reference point by the delta from its current <see cref="Rotation"/>. See <see cref="RotateBy"/>.
+    /// </summary>
+    /// <param name="degrees">The target rotation in degrees (counter-clockwise).</param>
+    public void SetRotation(double degrees) => RotateBy(degrees - Rotation);
+
+    private static void ApplyTranslate(IPrimitive primitive, Coord dx, Coord dy)
+    {
+        switch (primitive)
+        {
+            case PcbPad pad: pad.Translate(dx, dy); break;
+            case PcbVia via: via.Translate(dx, dy); break;
+            case PcbTrack track: track.Translate(dx, dy); break;
+            case PcbArc arc: arc.Translate(dx, dy); break;
+            case PcbText text: text.Translate(dx, dy); break;
+            case PcbFill fill: fill.Translate(dx, dy); break;
+            // propagateTwin:false — the twin is moved on its own below (it is an owned primitive too).
+            case PcbRegion region: region.Translate(dx, dy, propagateTwin: false); break;
+            case PcbComponentBody body: body.Translate(dx, dy); break;
+            case PcbShapeBasedRegion shape: shape.Translate(dx, dy); break;
+        }
+    }
+
+    private static void ApplyRotate(IPrimitive primitive, double degrees, CoordPoint pivot)
+    {
+        switch (primitive)
+        {
+            case PcbPad pad: pad.Rotate(degrees, pivot); break;
+            case PcbVia via: via.Rotate(degrees, pivot); break;
+            case PcbTrack track: track.Rotate(degrees, pivot); break;
+            case PcbArc arc: arc.Rotate(degrees, pivot); break;
+            case PcbText text: text.Rotate(degrees, pivot); break;
+            case PcbFill fill: fill.Rotate(degrees, pivot); break;
+            // propagateTwin:false — the twin is rotated on its own below (it is an owned primitive too).
+            case PcbRegion region: region.Rotate(degrees, pivot, propagateTwin: false); break;
+            case PcbComponentBody body: body.Rotate(degrees, pivot); break;
+            case PcbShapeBasedRegion shape: shape.Rotate(degrees, pivot); break;
+        }
+    }
 
     /// <summary>
     /// Creates a fluent builder for a new component.

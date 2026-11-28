@@ -21,7 +21,7 @@ public sealed class SchSymbol : ISchSymbol
     public bool IsMirrored { get; set; }
 
     /// <summary>
-    /// Rotation angle in degrees (0, 90, 180, 270).
+    /// Counterclockwise rotation in quarter turns (0 through 3).
     /// </summary>
     public int Orientation { get; set; }
 

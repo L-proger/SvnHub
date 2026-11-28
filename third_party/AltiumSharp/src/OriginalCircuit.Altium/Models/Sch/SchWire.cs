@@ -13,9 +13,16 @@ public sealed class SchWire : ISchWire
     public IReadOnlyList<CoordPoint> Vertices => _vertices;
 
     /// <summary>
-    /// Line width (0=Small, 1=Medium, 2=Large).
+    /// Whole DXP units of stroke width (10 mils per unit).
     /// </summary>
-    public int LineWidth { get; set; }
+    public int LineWidth
+    {
+        get => Width.ToRaw() / 100_000;
+        set => Width = Coord.FromMils(value * 10.0);
+    }
+
+    /// <summary>Physical stroke width, including the fractional part stored in the file.</summary>
+    public Coord Width { get; set; }
 
     /// <summary>
     /// Wire color (RGB).
@@ -31,7 +38,7 @@ public sealed class SchWire : ISchWire
     EdaColor ISchWire.Color => AltiumColorHelper.BgrToEdaColor(Color);
 
     /// <inheritdoc />
-    Coord ISchWire.LineWidth => AltiumLineWidthHelper.IndexToCoord(LineWidth);
+    Coord ISchWire.LineWidth => Width;
 
     /// <summary>
     /// Area/background color (RGB).

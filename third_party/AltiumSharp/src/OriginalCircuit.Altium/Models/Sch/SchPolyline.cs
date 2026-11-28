@@ -13,9 +13,16 @@ public sealed class SchPolyline : ISchPolyline
     public IReadOnlyList<CoordPoint> Vertices => _vertices;
 
     /// <summary>
-    /// Line width (0=Small, 1=Medium, 2=Large).
+    /// Whole DXP units of stroke width (10 mils per unit).
     /// </summary>
-    public int LineWidth { get; set; }
+    public int LineWidth
+    {
+        get => Width.ToRaw() / 100_000;
+        set => Width = Coord.FromMils(value * 10.0);
+    }
+
+    /// <summary>Physical stroke width, including the fractional part stored in the file.</summary>
+    public Coord Width { get; set; }
 
     /// <summary>
     /// Line color (RGB).
@@ -31,7 +38,7 @@ public sealed class SchPolyline : ISchPolyline
     EdaColor ISchPolyline.Color => AltiumColorHelper.BgrToEdaColor(Color);
 
     /// <inheritdoc />
-    Coord ISchPolyline.LineWidth => AltiumLineWidthHelper.IndexToCoord(LineWidth);
+    Coord ISchPolyline.LineWidth => Width;
 
     /// <inheritdoc />
     LineStyle ISchPolyline.LineStyle => AltiumEnumHelper.SchLineStyleToEdaLineStyle(LineStyle);

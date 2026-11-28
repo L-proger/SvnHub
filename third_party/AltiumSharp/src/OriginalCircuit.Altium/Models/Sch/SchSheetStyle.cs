@@ -124,8 +124,17 @@ public sealed class SchSheetInfo
     /// <summary>Whether the sheet border is drawn.</summary>
     public bool BorderOn { get; init; } = true;
 
+    /// <summary>The stored paper colour in Altium's BGR format.</summary>
+    public int? AreaColor { get; init; }
+
+    /// <summary>Spacing of the visible grid in mils. Zero when the grid is disabled.</summary>
+    public double VisibleGridMils { get; init; }
+
     /// <summary>Whether the built-in title block is enabled.</summary>
     public bool TitleBlockOn { get; init; }
+
+    /// <summary>Whether the built-in title block uses the ANSI layout.</summary>
+    public bool AnsiTitleBlock { get; init; }
 
     /// <summary>
     /// Whether the alphanumeric reference zones (A/B/C… · 1/2/3…) are drawn in the border band.
@@ -185,7 +194,7 @@ public sealed class SchSheetInfo
         new(CoordPoint.Zero, new CoordPoint(Width, Height));
 
     /// <summary>True when a title block (built-in or template) should be drawn.</summary>
-    public bool HasTitleBlock => TitleBlockOn || ShowTemplateGraphics || !string.IsNullOrEmpty(TemplateFileName);
+    public bool HasTitleBlock => TitleBlockOn || ShowTemplateGraphics;
 
     /// <summary>
     /// Parses sheet settings from the RECORD=31 parameter dictionary. Returns a sensible
@@ -209,7 +218,13 @@ public sealed class SchSheetInfo
             // Altium boolean keys are present only when true; absent means false.
             // BorderOn defaults to true (Altium draws the border unless explicitly off).
             BorderOn = !settings.ContainsKey("BORDERON") || GetBool(settings, "BORDERON"),
+            AreaColor = int.TryParse(GetString(settings, "AREACOLOR"), out var paperColor) ? paperColor : null,
+            VisibleGridMils = GetBool(settings, "VISIBLEGRIDON")
+                ? GetInt(settings, "VISIBLEGRIDSIZE", 10) * 10.0
+                    + GetInt(settings, "VISIBLEGRIDSIZE_FRAC", 0) / (double)Coord.UnitsPerMil
+                : 0,
             TitleBlockOn = GetBool(settings, "TITLEBLOCKON"),
+            AnsiTitleBlock = GetInt(settings, "DOCUMENTBORDERSTYLE", 0) == 1,
             // REFERENCEZONESON is stored INVERTED (present/"T" = zones OFF); absent = on.
             ReferenceZonesOn = !GetBool(settings, "REFERENCEZONESON"),
             ShowTemplateGraphics = GetBool(settings, "SHOWTEMPLATEGRAPHICS"),

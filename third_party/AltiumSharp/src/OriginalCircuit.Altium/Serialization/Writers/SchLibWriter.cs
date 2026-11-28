@@ -373,7 +373,7 @@ public sealed class SchLibWriter
             parameters["ComponentDescription"] = component.Description;
         parameters["PartCount"] = (component.PartCount + 1).ToString(CultureInfo.InvariantCulture);
         parameters["DisplayModeCount"] = "1";
-        parameters["IndexInSheet"] = "-1";
+        parameters["IndexInSheet"] = writeLocation ? component.IndexInSheet.ToString(CultureInfo.InvariantCulture) : "-1";
         parameters["OwnerPartId"] = "-1";
         parameters["CurrentPartId"] = "1";
         parameters["LibraryPath"] = "*";
@@ -478,6 +478,9 @@ public sealed class SchLibWriter
                 AddCoordParam(parameters, "Location.X", schComp.Location.X);
                 AddCoordParam(parameters, "Location.Y", schComp.Location.Y);
             }
+            // Altium writes ComponentKindVersion2 as the record's last key.
+            if (schComp.ComponentKindVersion2 is { } kindVersion2)
+                parameters["ComponentKindVersion2"] = kindVersion2.ToString(CultureInfo.InvariantCulture);
         }
 
         writer.WriteCStringParameterBlock(parameters);
@@ -590,7 +593,7 @@ public sealed class SchLibWriter
         AddCoordParam(parameters, "Location.Y", line.Start.Y);
         AddCoordParam(parameters, "Corner.X", line.End.X);
         AddCoordParam(parameters, "Corner.Y", line.End.Y);
-        parameters["LineWidth"] = LineWidthToIndex(line.Width).ToString(CultureInfo.InvariantCulture);
+        AddCoordParam(parameters, "LineWidth", line.Width);
         AddNonZero(parameters, "LineStyle", line.LineStyle);
         AddNonZero(parameters, "Color", line.Color);
         AddNonZero(parameters, "LineStyleExt", line.LineStyle); // Altium writes both, LineStyleExt after Color
@@ -617,7 +620,7 @@ public sealed class SchLibWriter
         AddCoordParam(parameters, "Corner.X", rect.Corner2.X);
         AddCoordParam(parameters, "Corner.Y", rect.Corner2.Y);
         AddNonZero(parameters, "LineStyleExt", rect.LineStyle); // rectangles store the style in LineStyleExt only, before LineWidth
-        AddNonZero(parameters, "LineWidth", LineWidthToIndex(rect.LineWidth)); // omitted when 0 (Altium)
+        AddCoordParam(parameters, "LineWidth", rect.LineWidth);
         AddNonZero(parameters, "Color", rect.Color);
         AddNonZero(parameters, "AreaColor", rect.FillColor); // omitted when 0
         AddBool(parameters, "IsSolid", rect.IsFilled);
@@ -669,7 +672,7 @@ public sealed class SchLibWriter
         AddCoordParam(parameters, "Location.X", arc.Center.X);
         AddCoordParam(parameters, "Location.Y", arc.Center.Y);
         AddCoordParam(parameters, "Radius", arc.Radius);
-        parameters["LineWidth"] = arc.LineWidth.ToString(CultureInfo.InvariantCulture);
+        AddCoordParam(parameters, "LineWidth", arc.Width);
         if (arc.StartAngle != 0)
             parameters["StartAngle"] = FormatAngle(arc.StartAngle);
         parameters["EndAngle"] = FormatAngle(arc.EndAngle);
@@ -725,7 +728,7 @@ public sealed class SchLibWriter
 
         // Altium order: LineWidth, LineStyle, StartLineShape, EndLineShape, LineShapeSize, Color,
         // [Transparent, AreaColor, IsSolid], LocationCount, vertices, then LineStyleExt at the end.
-        parameters["LineWidth"] = polyline.LineWidth.ToString(CultureInfo.InvariantCulture);
+        AddCoordParam(parameters, "LineWidth", polyline.Width);
         AddNonZero(parameters, "LineStyle", (int)polyline.LineStyle);
         AddNonZero(parameters, "StartLineShape", polyline.StartLineShape);
         AddNonZero(parameters, "EndLineShape", polyline.EndLineShape);
@@ -760,7 +763,7 @@ public sealed class SchLibWriter
             bezier.OwnerPartId, bezier.OwnerPartDisplayMode, bezier.GraphicallyLocked,
             bezier.Disabled, bezier.Dimmed, bezier.UniqueId, ownerIndex);
 
-        parameters["LineWidth"] = bezier.LineWidth.ToString(CultureInfo.InvariantCulture);
+        AddCoordParam(parameters, "LineWidth", bezier.Width);
         AddNonZero(parameters, "Color", bezier.Color);
         AddNonZero(parameters, "AreaColor", bezier.AreaColor);
         parameters["LocationCount"] = bezier.ControlPoints.Count.ToString(CultureInfo.InvariantCulture);
@@ -819,7 +822,7 @@ public sealed class SchLibWriter
         AddCoordParam(parameters, "Corner.Y", roundedRect.Corner2.Y);
         AddCoordParam(parameters, "CornerXRadius", roundedRect.CornerRadiusX);
         AddCoordParam(parameters, "CornerYRadius", roundedRect.CornerRadiusY);
-        parameters["LineWidth"] = roundedRect.LineWidth.ToString(CultureInfo.InvariantCulture);
+        AddCoordParam(parameters, "LineWidth", roundedRect.StrokeWidth);
         AddNonZero(parameters, "LineStyle", roundedRect.LineStyle);
         AddNonZero(parameters, "Color", roundedRect.Color);
         parameters["AreaColor"] = roundedRect.FillColor.ToString(CultureInfo.InvariantCulture);
@@ -913,9 +916,7 @@ public sealed class SchLibWriter
         // Altium omits the Text key entirely when the value is empty (e.g. a power port's designator).
         if (!string.IsNullOrEmpty(param.Value))
         {
-            var useUtf8 = param.TextIsUtf8 || RequiresUtf8(param.Value);
-            parameters[useUtf8 ? "%UTF8%Text" : "Text"] =
-                useUtf8 ? AltiumEncoding.EncodeUtf8ParameterValue(param.Value) : param.Value;
+            AddTextParameter(parameters, param.Value, param.TextIsUtf8);
         }
         parameters["Name"] = param.Name;
         if (param.IsReadOnly) parameters["ReadOnlyState"] = "1";
@@ -967,7 +968,7 @@ public sealed class SchLibWriter
         }
 
         AddNonZero(parameters, "Color", wire.Color);
-        AddNonZero(parameters, "LineWidth", wire.LineWidth);
+        AddCoordParam(parameters, "LineWidth", wire.Width);
         AddNonZero(parameters, "LineStyle", (int)wire.LineStyle);
         AddNonZero(parameters, "AreaColor", wire.AreaColor);
         AddBool(parameters, "IsSolid", wire.IsSolid);
@@ -1060,7 +1061,7 @@ public sealed class SchLibWriter
         AddNonZero(parameters, "Alignment", (int)textFrame.Alignment);
         AddBool(parameters, "WordWrap", textFrame.WordWrap);
         AddBool(parameters, "ClipToRect", textFrame.ClipToRect);
-        parameters["Text"] = textFrame.Text;
+        AddTextParameter(parameters, textFrame.Text, textFrame.TextIsUtf8);
         AddNonZero(parameters, "TextMargin", textFrame.TextMargin);
         AddNonZero(parameters, "TextMargin_Frac", textFrame.TextMarginFrac);
         AddBool(parameters, "Transparent", textFrame.IsTransparent);
@@ -1719,18 +1720,6 @@ public sealed class SchLibWriter
     }
 
     /// <summary>
-    /// Converts a Coord line width back to a LineWidth index (0=Small/1mil, 1=Medium/2mil, 2=Large/4mil).
-    /// </summary>
-    internal static int LineWidthToIndex(Coord width)
-    {
-        var mils = width.ToMils();
-        if (mils >= 5.0) return 3; // Largest (6 mil)
-        if (mils >= 3.0) return 2; // Large (4 mil)
-        if (mils >= 1.5) return 1; // Medium (2 mil)
-        return 0; // Small (1 mil)
-    }
-
-    /// <summary>
     /// Formats an angle value the way Altium does (e.g., "90.000", "360.000").
     /// </summary>
     private static string FormatAngle(double angle)
@@ -1790,6 +1779,12 @@ public sealed class SchLibWriter
         if (string.IsNullOrEmpty(value)) return false;
         var enc = AltiumEncoding.Windows1252;
         return enc.GetString(enc.GetBytes(value)) != value;
+    }
+
+    private static void AddTextParameter(Dictionary<string, string> parameters, string text, bool preserveUtf8)
+    {
+        var useUtf8 = preserveUtf8 || RequiresUtf8(text);
+        parameters[useUtf8 ? "%UTF8%Text" : "Text"] = useUtf8 ? AltiumEncoding.EncodeUtf8ParameterValue(text) : text;
     }
 
     /// <summary>

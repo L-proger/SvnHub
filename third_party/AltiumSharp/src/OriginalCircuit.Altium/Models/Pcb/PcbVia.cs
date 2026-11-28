@@ -149,8 +149,29 @@ public sealed class PcbVia : IPcbVia
 
     /// <summary>
     /// Power plane connection style (Altium TPlaneConnectStyle: 0=Relief, 1=Direct, 2=NoConnect).
+    /// For strongly-typed access use <see cref="PowerPlaneConnection"/>; to test whether thermal
+    /// relief is in effect use <see cref="IsReliefEnabled"/>.
     /// </summary>
     public int PowerPlaneConnectStyle { get; set; }
+
+    /// <summary>
+    /// Strongly-typed view over <see cref="PowerPlaneConnectStyle"/>: how this via connects to an
+    /// internal power/ground plane (thermal relief, direct/solid, or no connect).
+    /// </summary>
+    public PlaneConnectStyle PowerPlaneConnection
+    {
+        get => (PlaneConnectStyle)PowerPlaneConnectStyle;
+        set => PowerPlaneConnectStyle = (int)value;
+    }
+
+    /// <summary>
+    /// Whether thermal relief is enabled for this via's plane connection, i.e. whether
+    /// <see cref="PowerPlaneConnection"/> is <see cref="PlaneConnectStyle.Relief"/>. When true, the
+    /// relief geometry (<see cref="ThermalReliefConductorsWidth"/>, <see cref="ThermalReliefConductors"/>,
+    /// <see cref="ThermalReliefAirGap"/> and <see cref="PowerPlaneReliefExpansion"/>) applies; when false
+    /// the via is a direct/solid connection or not connected to the plane.
+    /// </summary>
+    public bool IsReliefEnabled => PowerPlaneConnectStyle == (int)PlaneConnectStyle.Relief;
 
     /// <summary>
     /// Whether solder mask expansion is overridden per-object.
@@ -178,9 +199,10 @@ public sealed class PcbVia : IPcbVia
     public Coord HoleNegativeTolerance { get; set; } = Coord.FromRaw(int.MaxValue);
 
     /// <summary>
-    /// Whether this is a free primitive (not owned by a component).
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this via is part of a pre-route.
@@ -303,6 +325,21 @@ public sealed class PcbVia : IPcbVia
 
     /// <inheritdoc />
     public CoordRect Bounds => CoordRect.FromCenter(Location, Diameter, Diameter);
+
+    /// <summary>
+    /// Moves this via by the given offset, shifting its <see cref="Location"/>.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy) => Location = Location.Offset(dx, dy);
+
+    /// <summary>
+    /// Rotates this via counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>,
+    /// moving its <see cref="Location"/>. A via is rotationally symmetric, so it has no orientation field.
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot) => Location = Location.RotateAround(pivot, degrees);
 
     /// <summary>
     /// Creates a fluent builder for a new via.

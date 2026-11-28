@@ -51,12 +51,30 @@ public static class AltiumLibrary
     /// <summary>
     /// Opens a PCB footprint library from a stream.
     /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
     public static ValueTask<IPcbLibrary> OpenPcbLibAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var reader = new PcbLibReader();
-        return new ValueTask<IPcbLibrary>(reader.Read(stream));
+        return new ValueTask<IPcbLibrary>(reader.Read(stream, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens a PCB footprint library from a stream with the given reader options, for example to skip embedded
+    /// payloads (<see cref="AltiumReaderOptions.ReadEmbeddedPayloads"/>) or bound what they inflate to.
+    /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
+    public static ValueTask<IPcbLibrary> OpenPcbLibAsync(
+        Stream stream,
+        AltiumReaderOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new PcbLibReader(options);
+        return new ValueTask<IPcbLibrary>(reader.Read(stream, cancellationToken));
     }
 
     /// <summary>
@@ -73,12 +91,30 @@ public static class AltiumLibrary
     /// <summary>
     /// Opens a schematic symbol library from a stream.
     /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
     public static ValueTask<ISchLibrary> OpenSchLibAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var reader = new SchLibReader();
-        return new ValueTask<ISchLibrary>(reader.Read(stream));
+        return new ValueTask<ISchLibrary>(reader.Read(stream, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens a schematic library from a stream with the given reader options, for example to skip embedded
+    /// payloads (<see cref="AltiumReaderOptions.ReadEmbeddedPayloads"/>) or bound what they inflate to.
+    /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
+    public static ValueTask<ISchLibrary> OpenSchLibAsync(
+        Stream stream,
+        AltiumReaderOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new SchLibReader(options);
+        return new ValueTask<ISchLibrary>(reader.Read(stream, cancellationToken));
     }
 
     /// <summary>
@@ -95,12 +131,30 @@ public static class AltiumLibrary
     /// <summary>
     /// Opens a schematic document from a stream.
     /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
     public static ValueTask<ISchDocument> OpenSchDocAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var reader = new SchDocReader();
-        return new ValueTask<ISchDocument>(reader.Read(stream));
+        return new ValueTask<ISchDocument>(reader.Read(stream, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens a schematic document from a stream with the given reader options, for example to skip embedded
+    /// payloads (<see cref="AltiumReaderOptions.ReadEmbeddedPayloads"/>) or bound what they inflate to.
+    /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
+    public static ValueTask<ISchDocument> OpenSchDocAsync(
+        Stream stream,
+        AltiumReaderOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new SchDocReader(options);
+        return new ValueTask<ISchDocument>(reader.Read(stream, cancellationToken));
     }
 
     /// <summary>
@@ -120,12 +174,30 @@ public static class AltiumLibrary
     /// <summary>
     /// Opens a PCB document from a stream.
     /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
     public static ValueTask<IPcbDocument> OpenPcbDocAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var reader = new PcbDocReader();
-        return new ValueTask<IPcbDocument>(reader.Read(stream));
+        return new ValueTask<IPcbDocument>(reader.Read(stream, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens a PCB document from a stream with the given reader options, for example to skip embedded
+    /// payloads (<see cref="AltiumReaderOptions.ReadEmbeddedPayloads"/>) or bound what they inflate to.
+    /// </summary>
+    /// <remarks>The stream must be seekable. It is only read, never written to (even when writable), and is left open.</remarks>
+    public static ValueTask<IPcbDocument> OpenPcbDocAsync(
+        Stream stream,
+        AltiumReaderOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new PcbDocReader(options);
+        return new ValueTask<IPcbDocument>(reader.Read(stream, cancellationToken));
     }
 
     /// <summary>
@@ -142,14 +214,33 @@ public static class AltiumLibrary
 
     /// <summary>
     /// Opens an Altium project from a stream of .PrjPcb text. The sibling .PrjPcbStructure
-    /// hierarchy file cannot be located from a stream, so it is not loaded.
+    /// hierarchy file cannot be located from a stream, so it is not loaded: supply it with
+    /// <see cref="OpenProjectAsync(Stream, Stream?, CancellationToken)"/>, or set
+    /// <see cref="AltiumProject.Structure"/> with <see cref="ProjectStructure.Parse(Stream)"/>.
     /// </summary>
     public static ValueTask<AltiumProject> OpenProjectAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var reader = new PrjPcbReader();
-        return new ValueTask<AltiumProject>(reader.Read(stream));
+        return new ValueTask<AltiumProject>(reader.Read(stream, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens an Altium project from a stream of .PrjPcb text together with a stream of its
+    /// .PrjPcbStructure file (the compiled sheet hierarchy), for projects that are not on disk,
+    /// such as an uploaded zip. <paramref name="structureStream"/> may be <c>null</c> when the
+    /// structure file is not available. Neither stream is closed.
+    /// </summary>
+    public static ValueTask<AltiumProject> OpenProjectAsync(
+        Stream stream,
+        Stream? structureStream,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new PrjPcbReader();
+        return new ValueTask<AltiumProject>(reader.Read(stream, structureStream, cancellationToken));
     }
 
     /// <summary>

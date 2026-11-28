@@ -16,6 +16,19 @@ namespace OriginalCircuit.Altium.Serialization.Readers;
 public sealed class PcbDocReader
 {
     private List<AltiumDiagnostic> _diagnostics = new();
+    private readonly AltiumReaderOptions _options;
+
+    /// <summary>Creates a reader with <see cref="AltiumReaderOptions.Default"/>.</summary>
+    public PcbDocReader() : this(null)
+    {
+    }
+
+    /// <summary>Creates a reader with the given options (<see cref="AltiumReaderOptions.Default"/> when <c>null</c>).</summary>
+    public PcbDocReader(AltiumReaderOptions? options)
+    {
+        _options = options ?? AltiumReaderOptions.Default;
+    }
+
     /// <summary>
     /// Reads a PcbDoc file from the specified path.
     /// </summary>
@@ -46,14 +59,26 @@ public sealed class PcbDocReader
     /// <returns>The parsed PCB document.</returns>
     /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
     /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
-    public PcbDocument Read(Stream stream)
+    public PcbDocument Read(Stream stream) => Read(stream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a PcbDoc file from a stream, checking <paramref name="cancellationToken"/> between
+    /// streams and records.
+    /// </summary>
+    /// <param name="stream">A readable stream containing compound file data. The stream is not closed.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
+    public PcbDocument Read(Stream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var accessor = CompoundFileAccessor.Open(stream, leaveOpen: true);
-            return Read(accessor);
+            return Read(accessor, cancellationToken);
         }
-        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException and not OperationCanceledException)
         {
             throw new AltiumCorruptFileException($"Failed to read PcbDoc file: {ex.Message}", innerException: ex);
         }
@@ -66,10 +91,10 @@ public sealed class PcbDocReader
         "Components6", "WideStrings6", "EmbeddedBoards6",
         "Rules6", "Classes6", "DifferentialPairs6", "Rooms6", "SignalClasses",
         "SmartUnions", "UnionNames", "BoardRegions",
-        "Dimensions6", "Coordinates6", "FromTos6", "Embeddeds6", "PrimitiveGuids",
+        "PrimitiveGuids",
         "UniqueIDPrimitiveInformation", "FileVersionInfo",
-        "LayerKindMapping", "PadViaLibrary", "PadViaLibraryLinks", "Textures", "ModelsNoEmbed",
-        "ShapeBasedRegions6", "ShapeBasedComponentBodies6", "PrimitiveParameters", "PadViaLibraryCache",
+        "LayerKindMapping", "PadViaLibrary", "PadViaLibraryCache",
+        "ShapeBasedRegions6", "ShapeBasedComponentBodies6", "PrimitiveParameters",
         "ExtendedPrimitiveInformation", "Models",
         "Design Rule Checker Options6", "Advanced Placer Options6", "Pin Swap Options6",
         "SimbeorCacheSection", "TMatchedNetLengthsViolation", "CustomShapes",
@@ -97,10 +122,12 @@ public sealed class PcbDocReader
         ReadFileHeaderSix(accessor, document);
 
         // Read wide strings (used by text primitives)
-        var wideStrings = ReadWideStrings(accessor);
+        var wideStrings = ReadWideStrings(accessor, cancellationToken);
 
         // Read board-level parameters
+        cancellationToken.ThrowIfCancellationRequested();
         ReadBoard(accessor, document);
+        cancellationToken.ThrowIfCancellationRequested();
         ReadNets(accessor, document);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -114,12 +141,16 @@ public sealed class PcbDocReader
         ReadFills(accessor, document, cancellationToken);
         ReadRegions(accessor, document, cancellationToken);
         ReadBoardRegions(accessor, document, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         ReadShapeBased(accessor, "ShapeBasedRegions6", 0x0B, document.ShapeBasedRegions);
         ReadShapeBased(accessor, "ShapeBasedComponentBodies6", 0x0C, document.ShapeBasedComponentBodies);
+        cancellationToken.ThrowIfCancellationRequested();
         ReadPrimitiveParameters(accessor, document);
         ReadExtendedPrimitiveInformation(accessor, document);
         ReadNamedParameterStorages(accessor, document);
-        ReadEmbeddedModels(accessor, document);
+        cancellationToken.ThrowIfCancellationRequested();
+        ReadEmbeddedModels(accessor, document, new PayloadBudget(_options, _diagnostics), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         ReadDocumentPrimitiveGuids(accessor, document);
         ReadDocumentPrimitiveUniqueIds(accessor, document);
         var fviStorage = accessor.TryGetStorage("FileVersionInfo");
@@ -139,6 +170,7 @@ public sealed class PcbDocReader
         AssignPadsToComponents(document);
 
         // Read parameter-block storages
+        cancellationToken.ThrowIfCancellationRequested();
         ReadRules(accessor, document);
         ReadClasses(accessor, document);
         ReadSignalClasses(accessor, document);
@@ -148,10 +180,33 @@ public sealed class PcbDocReader
         ReadRooms(accessor, document);
 
         // Capture unknown storages for round-trip fidelity
+        cancellationToken.ThrowIfCancellationRequested();
         ReadAdditionalStreams(accessor, document);
+
+        // Pin each primitive's object identity (GUID / short-id / mask override) to its instance while the
+        // source ordinals are still valid, so edits carry identity and the writer rebuilds the streams.
+        PcbIdentityReconciler.Attach(document);
+
+        // Link each region to its arc-exact shape-based twin so a geometry edit to one copy mirrors onto
+        // the other (the two stores otherwise diverge into two outlines for one region).
+        LinkShapeBasedTwins(document);
 
         document.Diagnostics = _diagnostics;
         return document;
+    }
+
+    // Regions6 and ShapeBasedRegions6 are parallel 1:1 stores of the same regions (verified across the
+    // corpus: equal counts, matching layer and net at each position), so each region[i] pairs with
+    // shapeBasedRegion[i]. Linking them lets a geometry edit on the region mirror onto the twin. Only when
+    // the counts match, so a malformed file with a mismatched pair falls back to no linkage rather than
+    // mis-pairing.
+    private static void LinkShapeBasedTwins(PcbDocument document)
+    {
+        if (document.Regions.Count != document.ShapeBasedRegions.Count)
+            return;
+        for (var i = 0; i < document.Regions.Count; i++)
+            if (document.Regions[i] is PcbRegion region)
+                region.ShapeBasedTwin = document.ShapeBasedRegions[i];
     }
 
     private static void ReadFileHeaderSix(CompoundFileAccessor accessor, PcbDocument document)
@@ -234,23 +289,32 @@ public sealed class PcbDocReader
             document.AdditionalStreams = additional;
     }
 
-    private static List<string> ReadWideStrings(CompoundFileAccessor accessor)
+    // The wide texts by their text index. An index below the highest one that has no text of its own
+    // gives an empty text, as a list padded up to the highest index would; only the texts the file
+    // holds are kept, so an index read from a damaged file costs nothing.
+    private static Func<int, string?> ReadWideStrings(CompoundFileAccessor accessor, CancellationToken cancellationToken)
     {
-        var result = new List<string>();
+        var texts = new Dictionary<int, string>();
+        var count = 0;
+        string? Lookup(int index) => index >= 0 && index < count ? texts.GetValueOrDefault(index, string.Empty) : null;
+
         var storage = accessor.TryGetStorage("WideStrings6");
         if (storage == null)
-            return result;
+            return Lookup;
 
         var dataStream = PcbLibReader.GetChildStream(storage, "Data");
         if (dataStream == null)
-            return result;
+            return Lookup;
 
         var data = dataStream.GetData();
 
         // WideStrings6 is a sequence of [u32 text_index][u32 byte_len][UTF-16LE string incl. null].
         var pos = 0;
+        var records = 0;
         while (pos + 8 <= data.Length)
         {
+            if ((++records & 0x3FF) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
             var index = BitConverter.ToInt32(data, pos);
             var byteLen = BitConverter.ToInt32(data, pos + 4);
             pos += 8;
@@ -263,12 +327,11 @@ public sealed class PcbDocReader
                 s = s.Substring(0, nul);
             if (index < 0)
                 continue;
-            while (result.Count <= index)
-                result.Add(string.Empty);
-            result[index] = s;
+            texts[index] = s;
+            count = Math.Max(count, index + 1);
         }
 
-        return result;
+        return Lookup;
     }
 
     private static void ReadBoard(CompoundFileAccessor accessor, PcbDocument document)
@@ -793,7 +856,7 @@ public sealed class PcbDocReader
         }, cancellationToken);
     }
 
-    private void ReadTexts(CompoundFileAccessor accessor, PcbDocument document, List<string> wideStrings, CancellationToken cancellationToken)
+    private void ReadTexts(CompoundFileAccessor accessor, PcbDocument document, Func<int, string?> wideStrings, CancellationToken cancellationToken)
     {
         ReadPrimitiveStorage(accessor, "Texts6", reader =>
         {
@@ -892,7 +955,8 @@ public sealed class PcbDocReader
         });
     }
 
-    private static void ReadEmbeddedModels(CompoundFileAccessor accessor, PcbDocument document)
+    private static void ReadEmbeddedModels(CompoundFileAccessor accessor, PcbDocument document, PayloadBudget budget,
+        CancellationToken cancellationToken)
     {
         // Root Models storage: Data = per-model metadata (length-prefixed |KEY=VALUE| blocks),
         // numbered Models/<n> streams = zlib STEP payloads. Shared parse with the PcbLib Library/Models.
@@ -901,8 +965,11 @@ public sealed class PcbDocReader
         document.ModelsStoragePresent = true;
 
         var dataBytes = PcbLibReader.GetChildStream(storage, "Data")?.GetData();
-        var models = PcbModel.ParseModels(dataBytes,
-            i => PcbLibReader.GetChildStream(storage, i.ToString(CultureInfo.InvariantCulture))?.GetData());
+        var models = PcbModel.ParseModels(dataBytes, i =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return PcbLibReader.GetChildStream(storage, i.ToString(CultureInfo.InvariantCulture));
+        }, budget);
         document.Models.AddRange(models);
     }
 

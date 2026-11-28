@@ -13,6 +13,16 @@ public sealed class SkiaRenderContext : IRenderContext, IDisposable
     private readonly SKCanvas _canvas;
     private readonly Stack<int> _saveStack = new();
 
+    /// <inheritdoc />
+    public void DrawMonochrome(uint color, Action draw)
+    {
+        using var filter = SKColorFilter.CreateBlendMode(ToColor(color), SKBlendMode.SrcIn);
+        using var paint = new SKPaint { ColorFilter = filter };
+        var count = _canvas.SaveLayer(paint);
+        try { draw(); }
+        finally { _canvas.RestoreToCount(count); }
+    }
+
     /// <summary>
     /// Initializes a new instance wrapping the specified <see cref="SKCanvas"/>.
     /// </summary>
@@ -383,6 +393,15 @@ public sealed class SkiaRenderContext : IRenderContext, IDisposable
         }
 
         _canvas.DrawText(text, drawX, drawY, font, paint);
+        foreach (var range in options.Overlines)
+        {
+            var (start, length) = range.GetOffsetAndLength(text.Length);
+            var left = drawX + font.MeasureText(text.AsSpan(0, start));
+            var right = drawX + font.MeasureText(text.AsSpan(0, start + length));
+            paint.StrokeWidth = font.Size * 0.1f;
+            var yLine = drawY + font.Metrics.Ascent + paint.StrokeWidth / 2;
+            _canvas.DrawLine(left, yLine, right, yLine, paint);
+        }
     }
 
     /// <inheritdoc />

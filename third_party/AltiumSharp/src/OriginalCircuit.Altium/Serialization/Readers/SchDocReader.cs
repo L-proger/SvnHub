@@ -19,6 +19,19 @@ namespace OriginalCircuit.Altium.Serialization.Readers;
 public sealed class SchDocReader
 {
     private List<AltiumDiagnostic> _diagnostics = new();
+    private readonly AltiumReaderOptions _options;
+
+    /// <summary>Creates a reader with <see cref="AltiumReaderOptions.Default"/>.</summary>
+    public SchDocReader() : this(null)
+    {
+    }
+
+    /// <summary>Creates a reader with the given options (<see cref="AltiumReaderOptions.Default"/> when <c>null</c>).</summary>
+    public SchDocReader(AltiumReaderOptions? options)
+    {
+        _options = options ?? AltiumReaderOptions.Default;
+    }
+
 
     /// <summary>
     /// Reads a SchDoc file from the specified path.
@@ -53,14 +66,26 @@ public sealed class SchDocReader
     /// <returns>The parsed schematic document.</returns>
     /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
     /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
-    public SchDocument Read(Stream stream)
+    public SchDocument Read(Stream stream) => Read(stream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a SchDoc file from a stream, checking <paramref name="cancellationToken"/> between
+    /// streams and records.
+    /// </summary>
+    /// <param name="stream">A readable stream containing compound file data. The stream is not closed.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
+    public SchDocument Read(Stream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var accessor = CompoundFileAccessor.Open(stream, leaveOpen: true);
-            return Read(accessor);
+            return Read(accessor, cancellationToken);
         }
-        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException and not OperationCanceledException)
         {
             throw new AltiumCorruptFileException($"Failed to read SchDoc file: {ex.Message}", innerException: ex);
         }
@@ -72,9 +97,11 @@ public sealed class SchDocReader
         var document = new SchDocument();
 
         ReadFileHeader(accessor, document, cancellationToken);
-        ReadStorageImageData(accessor, document);
+        cancellationToken.ThrowIfCancellationRequested();
+        ReadStorageImageData(accessor, document, new PayloadBudget(_options, _diagnostics), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         ReadAdditionalStreams(accessor, document);
-        ReadAdditionalHarnesses(accessor, document);
+        ReadAdditionalPrimitives(accessor, document);
 
         // Snapshot the primitive count AFTER all population so the writer can tell whether the
         // document was edited after load and the byte-faithful captured-order fast path is still valid.
@@ -84,7 +111,8 @@ public sealed class SchDocReader
         return document;
     }
 
-    private static void ReadStorageImageData(CompoundFileAccessor accessor, SchDocument document)
+    private static void ReadStorageImageData(CompoundFileAccessor accessor, SchDocument document, PayloadBudget budget,
+        CancellationToken cancellationToken)
     {
         var stream = accessor.TryGetStream("Storage");
         if (stream == null)
@@ -94,7 +122,7 @@ public sealed class SchDocReader
         if (data.Length == 0)
             return;
 
-        var imageDataList = SchLibReader.ParseStorageImageData(data);
+        var imageDataList = SchLibReader.ParseStorageImageData(data, cancellationToken: cancellationToken, budget: budget);
         if (imageDataList == null || imageDataList.Count == 0)
             return;
 
@@ -109,6 +137,18 @@ public sealed class SchDocReader
     private static List<SchImage> CollectEmbeddedImages(SchDocument document)
     {
         var result = new List<SchImage>();
+
+        // Template-owned images (e.g. the title-block logo) come first: templates sit near the top of the
+        // record stream, so their embedded blobs lead the Storage stream. Must stay in step with the
+        // writer's collection order so each blob pairs with the right image.
+        foreach (var template in document.Templates)
+        {
+            foreach (var primitive in template.OwnedPrimitives)
+            {
+                if (primitive is SchImage timg && timg.EmbedImage)
+                    result.Add(timg);
+            }
+        }
 
         // Collect document-level images
         foreach (var image in document.Images)
@@ -159,6 +199,7 @@ public sealed class SchDocReader
         var parameterSets = new Dictionary<int, SchParameterSet>();
         var blankets = new Dictionary<int, SchBlanket>();
         var sheetSymbols = new Dictionary<int, SchSheetSymbol>();
+        // Sheet-template records (type 39) own their border/title-block graphics via OWNERINDEX.
         var templates = new Dictionary<int, SchTemplate>();
         // Implementation hierarchy tracking: ImplementationList→component, Implementation→impl, MapDefinerList→impl
         var implementationLists = new Dictionary<int, SchComponent>();  // record 44 index → owning component
@@ -219,10 +260,10 @@ public sealed class SchDocReader
                             blankets[primitiveIndex] = bl;
                         else if (primitive is SchSheetSymbol ss)
                             sheetSymbols[primitiveIndex] = ss;
-                        else if (primitive is SchTemplate template)
-                            templates[primitiveIndex] = template;
                         else if (primitive is SchImplementation impl)
                             implementations[primitiveIndex] = impl;
+                        else if (primitive is SchTemplate tmpl)
+                            templates[primitiveIndex] = tmpl;
 
                         // Container markers (record 44/46/48) are returned as interned strings; hold them
                         // so the captured order list keys on a distinct object, not a shared literal.
@@ -296,10 +337,6 @@ public sealed class SchDocReader
             {
                 ownerSheetSymbol.AddEntry(sheetEntry);
             }
-            else if (ownerIndex >= 0 && templates.TryGetValue(ownerIndex, out var ownerTemplate))
-            {
-                ownerTemplate.AddPrimitive(primitive);
-            }
             else if (ownerIndex >= 0 && sheetSymbols.TryGetValue(ownerIndex, out var labelOwnerSymbol) && primitive is SheetLabelMarker sheetLabel)
             {
                 if (sheetLabel.IsFileName)
@@ -313,12 +350,24 @@ public sealed class SchDocReader
                     labelOwnerSymbol.SheetName ??= sheetLabel.Label.Text;
                 }
             }
+            else if (ownerIndex >= 0 && templates.TryGetValue(ownerIndex, out var ownerTemplate))
+            {
+                // Border/title-block graphics owned by a sheet template (record 39). Attach them to the
+                // template rather than the document so they aren't rendered/netlisted as regular content
+                // (which duplicates the sheet frame). They still round-trip via the template on write.
+                ownerTemplate.AddPrimitive(primitive);
+            }
             else if (primitive is not string and not SheetLabelMarker)
             {
                 // Top-level primitive (not owned by a component); skip string/label markers
                 document.AddPrimitive(primitive);
             }
         }
+
+        // A placed component's comment is its "Comment" child parameter, as in a SchLib. It is
+        // usually a reference such as "=Value", resolved by SchComponent.GetResolvedComment.
+        foreach (var component in components.Values)
+            component.Comment = component.GetParameterValue("Comment");
     }
 
     private static SchComponent CreateComponent(Dictionary<string, string> parameters)
@@ -329,8 +378,8 @@ public sealed class SchDocReader
         var component = new SchComponent
         {
             Name = dto.LibReference ?? dto.DesignItemId ?? string.Empty,
+            IndexInSheet = dto.IndexInSheet,
             Description = dto.ComponentDescription,
-            Comment = dto.DesignItemId,
             PartCount = Math.Max(0, dto.PartCount - 1),
             UniqueId = dto.UniqueId,
             Location = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
@@ -345,6 +394,7 @@ public sealed class SchDocReader
             LibReference = dto.LibReference,
             DesignItemId = dto.DesignItemId,
             ComponentKind = dto.ComponentKind,
+            ComponentKindVersion2 = SchLibReader.ReadComponentKindVersion2(parameters),
             OverrideColors = dto.OverrideColors,
             Color = dto.Color,
             AreaColor = dto.AreaColor,
@@ -421,7 +471,7 @@ public sealed class SchDocReader
             SchRecordType.Junction => CreateJunction(paramCollection),
             SchRecordType.Designator => CreateParameter(paramCollection, parameters),
             SchRecordType.Parameter => CreateParameter(paramCollection, parameters),
-            SchRecordType.TextFrame => CreateTextFrame(paramCollection),
+            SchRecordType.TextFrame => SchLibReader.CreateTextFrame(parameters, paramCollection),
             SchRecordType.Image => CreateImage(paramCollection),
             SchRecordType.Symbol => CreateSymbol(paramCollection),
             SchRecordType.EllipticalArc => CreateEllipticalArc(paramCollection),
@@ -537,6 +587,7 @@ public sealed class SchDocReader
         var dto = Dto.Sch.SchCompileMaskDto.FromParameters(p);
         return new SchCompileMask
         {
+            IsCollapsed = dto.IsCollapsed,
             Corner1 = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
             Color = dto.Color,
@@ -676,7 +727,7 @@ public sealed class SchDocReader
         {
             Start = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             End = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
-            Width = LineWidthFromIndex(dto.LineWidth),
+            Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             Color = dto.Color,
             LineStyle = dto.LineStyle,
             AreaColor = dto.AreaColor,
@@ -699,7 +750,7 @@ public sealed class SchDocReader
         {
             Corner1 = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
-            LineWidth = LineWidthFromIndex(dto.LineWidth),
+            LineWidth = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             LineStyle = dto.LineStyle,
             IsFilled = dto.IsSolid,
             IsTransparent = dto.Transparent,
@@ -747,7 +798,6 @@ public sealed class SchDocReader
     {
         var dto = Dto.Sch.SchWireDto.FromParameters(p);
         var wire = SchWire.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color)
             .Style((SchLineStyle)dto.LineStyle);
 
@@ -764,6 +814,7 @@ public sealed class SchDocReader
             else break;
         }
         var wireResult = wire.Build();
+        wireResult.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         wireResult.AreaColor = dto.AreaColor;
         wireResult.IsSolid = dto.IsSolid;
         wireResult.IsTransparent = dto.Transparent;
@@ -785,7 +836,6 @@ public sealed class SchDocReader
     {
         var dto = Dto.Sch.SchPolylineDto.FromParameters(p);
         var polyline = SchPolyline.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color)
             .Style((SchLineStyle)dto.LineStyle);
 
@@ -802,6 +852,7 @@ public sealed class SchDocReader
             else break;
         }
         var polylineResult = polyline.Build();
+        polylineResult.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         polylineResult.StartLineShape = dto.StartLineShape;
         polylineResult.EndLineShape = dto.EndLineShape;
         polylineResult.LineShapeSize = dto.LineShapeSize;
@@ -864,7 +915,7 @@ public sealed class SchDocReader
             Radius = CoordFromDxp(dto.Radius, dto.RadiusFrac),
             StartAngle = dto.StartAngle,
             EndAngle = dto.EndAngle,
-            LineWidth = dto.LineWidth,
+            Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             Color = dto.Color,
             AreaColor = dto.AreaColor,
             OwnerIndex = dto.OwnerIndex,
@@ -883,7 +934,6 @@ public sealed class SchDocReader
     {
         var dto = Dto.Sch.SchBezierDto.FromParameters(p);
         var bezier = SchBezier.Create()
-            .LineWidth(dto.LineWidth)
             .Color(dto.Color);
 
         var bezierPointCount = dto.LocationCount;
@@ -899,6 +949,7 @@ public sealed class SchDocReader
             else break;
         }
         var bezierResult = bezier.Build();
+        bezierResult.Width = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac);
         bezierResult.AreaColor = dto.AreaColor;
         bezierResult.OwnerIndex = dto.OwnerIndex;
         bezierResult.IsNotAccessible = dto.IsNotAccessible;
@@ -919,7 +970,7 @@ public sealed class SchDocReader
         {
             Center = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             RadiusX = CoordFromDxp(dto.Radius, dto.RadiusFrac),
-            RadiusY = dto.SecondaryRadius != 0 ? CoordFromDxp(dto.SecondaryRadius, dto.SecondaryRadiusFrac) : CoordFromDxp(dto.Radius, dto.RadiusFrac),
+            RadiusY = CoordFromDxp(dto.SecondaryRadius, dto.SecondaryRadiusFrac),
             LineWidth = dto.LineWidth,
             Color = dto.Color,
             FillColor = dto.AreaColor,
@@ -946,7 +997,7 @@ public sealed class SchDocReader
             Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
             CornerRadiusX = CoordFromDxp(dto.CornerXRadius),
             CornerRadiusY = CoordFromDxp(dto.CornerYRadius),
-            LineWidth = dto.LineWidth,
+            StrokeWidth = CoordFromDxp(dto.LineWidth, dto.LineWidthFrac),
             LineStyle = dto.LineStyle,
             Color = dto.Color,
             FillColor = dto.AreaColor,
@@ -1035,12 +1086,10 @@ public sealed class SchDocReader
         };
     }
 
-    private static SchParameter CreateParameter(ParameterCollection p, Dictionary<string, string>? rawParameters = null)
+    private static SchParameter CreateParameter(ParameterCollection p, Dictionary<string, string> rawParameters)
     {
         var dto = Dto.Sch.SchParameterDto.FromParameters(p);
-        var isUtf8 = rawParameters?.ContainsKey("%UTF8%TEXT") == true;
-        var value = dto.Text ?? string.Empty;
-        if (isUtf8) value = AltiumEncoding.DecodeUtf8ParameterValue(value);
+        var (value, isUtf8) = SchLibReader.ReadTextParameter(rawParameters, dto.Text);
         return new SchParameter
         {
             Name = dto.Name ?? string.Empty,
@@ -1071,40 +1120,6 @@ public sealed class SchDocReader
             PhysicalDesignator = dto.PhysicalDesignator,
             ValueIsReadOnly = dto.ValueIsReadOnly,
             VariantOption = dto.VariantOption,
-            OwnerIndex = dto.OwnerIndex,
-            IsNotAccessible = dto.IsNotAccessible,
-            IndexInSheet = dto.IndexInSheet,
-            OwnerPartId = dto.OwnerPartId,
-            OwnerPartDisplayMode = dto.OwnerPartDisplayMode,
-            GraphicallyLocked = dto.GraphicallyLocked,
-            Disabled = dto.Disabled,
-            Dimmed = dto.Dimmed,
-            UniqueId = dto.UniqueId
-        };
-    }
-
-    private static SchTextFrame CreateTextFrame(ParameterCollection p)
-    {
-        var dto = Dto.Sch.SchTextFrameDto.FromParameters(p);
-        return new SchTextFrame
-        {
-            Text = dto.Text ?? string.Empty,
-            Corner1 = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
-            Corner2 = new CoordPoint(CoordFromDxp(dto.CornerX, dto.CornerXFrac), CoordFromDxp(dto.CornerY, dto.CornerYFrac)),
-            Orientation = dto.Orientation,
-            Alignment = (SchTextFrameAlignment)dto.Alignment,
-            FontId = dto.FontId,
-            TextColor = dto.TextColor,
-            BorderColor = dto.Color,
-            FillColor = dto.AreaColor,
-            LineWidth = dto.LineWidth,
-            LineStyle = dto.LineStyle,
-            TextMargin = dto.TextMargin,
-            IsFilled = dto.IsSolid,
-            IsTransparent = dto.Transparent,
-            ShowBorder = dto.ShowBorder,
-            WordWrap = dto.WordWrap,
-            ClipToRect = dto.ClipToRect,
             OwnerIndex = dto.OwnerIndex,
             IsNotAccessible = dto.IsNotAccessible,
             IndexInSheet = dto.IndexInSheet,
@@ -1429,9 +1444,9 @@ public sealed class SchDocReader
 
         var blanket = new SchBlanket
         {
-            IsCollapsed = dto.IsCollapsed,
+            IsCollapsed = dto.IsCollapsed || p["COLLAPSED"].AsBool(),
             LineWidth = dto.LineWidth,
-            LineStyle = dto.LineStyle,
+            LineStyle = p["LINESTYLEEXT"].AsIntOrDefault(dto.LineStyle),
             IsSolid = dto.IsSolid,
             IsTransparent = dto.Transparent,
             Color = dto.Color,
@@ -1447,17 +1462,27 @@ public sealed class SchDocReader
             UniqueId = dto.UniqueId
         };
 
-        var vertexCount = dto.LocationCount;
-        for (var i = 1; i <= Math.Max(vertexCount, 50); i++)
+        Coord ReadCoord(string key) => CoordFromDxp(GetInt(parameters, key), GetInt(parameters, key + "_FRAC"));
+
+        // Some records omit LocationCount. Bound the scan by the record itself in either case.
+        for (var i = 1; i <= parameters.Count; i++)
         {
-            Coord x = default, y = default;
-            var hasX = parameters.TryGetValue($"X{i}", out var xStr) && TryParseCoord(xStr, out x);
-            var hasY = parameters.TryGetValue($"Y{i}", out var yStr) && TryParseCoord(yStr, out y);
-            if (hasX || hasY || i <= vertexCount)
-            {
-                blanket.AddVertex(new CoordPoint(hasX ? x : default, hasY ? y : default));
-            }
-            else break;
+            var x = $"X{i}";
+            var y = $"Y{i}";
+            if (i > dto.LocationCount && !parameters.ContainsKey(x) && !parameters.ContainsKey(y)
+                && !parameters.ContainsKey(x + "_FRAC") && !parameters.ContainsKey(y + "_FRAC")) break;
+            blanket.AddVertex(new CoordPoint(ReadCoord(x), ReadCoord(y)));
+        }
+        if (blanket.Vertices.Count == 0 && (parameters.ContainsKey("CORNER.X") || parameters.ContainsKey("CORNER.Y")))
+        {
+            var x1 = ReadCoord("LOCATION.X");
+            var y1 = ReadCoord("LOCATION.Y");
+            var x2 = ReadCoord("CORNER.X");
+            var y2 = ReadCoord("CORNER.Y");
+            blanket.AddVertex(new CoordPoint(x1, y1));
+            blanket.AddVertex(new CoordPoint(x2, y1));
+            blanket.AddVertex(new CoordPoint(x2, y2));
+            blanket.AddVertex(new CoordPoint(x1, y2));
         }
 
         return blanket;
@@ -1596,16 +1621,6 @@ public sealed class SchDocReader
     /// </summary>
     private static Coord CoordFromDxp(int dxpValue, int frac = 0) => Coord.FromRaw(dxpValue * 100_000 + frac);
 
-    private static readonly Coord[] LineWidths =
-    {
-        Coord.FromMils(1),
-        Coord.FromMils(2),
-        Coord.FromMils(4)
-    };
-
-    private static Coord LineWidthFromIndex(int index) =>
-        index >= 0 && index < LineWidths.Length ? LineWidths[index] : LineWidths[0];
-
     private static bool TryParseCoord(string value, out Coord result)
     {
         result = default;
@@ -1669,12 +1684,12 @@ public sealed class SchDocReader
     }
 
     /// <summary>
-    /// Parses harness connectors (215), entries (216), type labels (217) and signal harnesses (218)
+    /// Parses blankets (225), harness connectors (215), entries (216), type labels (217) and signal harnesses (218)
     /// from the "Additional" OLE stream — Altium stores these separately from the FileHeader records.
     /// Entries/types reference their owning connector by OwnerIndex (the connector's 0-based position
     /// among the stream's records, after the stream header).
     /// </summary>
-    private void ReadAdditionalHarnesses(CompoundFileAccessor accessor, SchDocument document)
+    private void ReadAdditionalPrimitives(CompoundFileAccessor accessor, SchDocument document)
     {
         var stream = accessor.TryGetStream("Additional");
         if (stream == null) return;
@@ -1705,6 +1720,11 @@ public sealed class SchDocReader
                     case 216: pendingEntries.Add((owner, CreateAdditionalHarnessEntry(p))); break;
                     case 217: pendingTypes.Add((owner, CreateAdditionalHarnessType(p))); break;
                     case 218: signalHarnesses.Add(CreateAdditionalSignalHarness(p)); break;
+                    case (int)SchRecordType.Blanket:
+                        var blanket = CreateBlanket(p, SchLibReader.ToParameterCollection(p));
+                        blanket.StoredInAdditionalStream = true;
+                        document.AddPrimitive(blanket);
+                        break;
                 }
                 index++;
             }
@@ -1732,7 +1752,7 @@ public sealed class SchDocReader
         catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or IOException)
         {
             _diagnostics.Add(new AltiumDiagnostic(DiagnosticSeverity.Warning,
-                $"Failed to parse harnesses from Additional stream: {ex.Message}"));
+                $"Failed to parse primitives from Additional stream: {ex.Message}"));
         }
     }
 

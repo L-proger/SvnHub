@@ -18,6 +18,9 @@ namespace OriginalCircuit.Altium.Rendering.Svg;
 /// </remarks>
 public sealed class SvgRenderer : IRenderer
 {
+    /// <summary>Resolves schematic font metrics from the host's available typefaces.</summary>
+    public Func<SchFontInfo, double>? SchematicFontEmScale { get; init; }
+
     /// <inheritdoc />
     public async ValueTask RenderAsync(
         IComponent component,
@@ -40,7 +43,7 @@ public sealed class SvgRenderer : IRenderer
             else if (component is SchComponent schComponent)
             {
                 var renderer = new SchComponentRenderer(transform);
-                renderer.SetFonts(schComponent.Fonts);
+                renderer.SetFonts(schComponent.Fonts, SchematicFontEmScale);
                 // A multi-part library symbol stores every part's pins; show one part (like Altium).
                 renderer.PartFilter = schComponent.CurrentPartId > 0 ? schComponent.CurrentPartId : 1;
                 renderer.Render(schComponent, ctx);
@@ -152,7 +155,7 @@ public sealed class SvgRenderer : IRenderer
         var bytes = RenderToBytes(options, document.SheetInfo.SheetRect, 0.96, (transform, ctx) =>
         {
             var renderer = new SchComponentRenderer(transform);
-            renderer.SetFonts(document.Fonts);
+            renderer.SetFonts(document.Fonts, SchematicFontEmScale);
             renderer.Render(document, ctx);
         });
         await output.WriteAsync(bytes, cancellationToken);

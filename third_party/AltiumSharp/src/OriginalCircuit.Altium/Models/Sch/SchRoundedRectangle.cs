@@ -24,9 +24,16 @@ public sealed class SchRoundedRectangle : ISchRoundedRectangle
     public Coord CornerRadiusY { get; set; }
 
     /// <summary>
-    /// Line width (0=Small, 1=Medium, 2=Large).
+    /// Whole border width in DXP units (10 mils each).
     /// </summary>
-    public int LineWidth { get; set; }
+    public int LineWidth
+    {
+        get => StrokeWidth.ToRaw() / (10 * Coord.UnitsPerMil);
+        set => StrokeWidth = Coord.FromMils(value * 10.0);
+    }
+
+    /// <summary>Physical border width, including its fractional part. Zero denotes a hairline.</summary>
+    public Coord StrokeWidth { get; set; }
 
     /// <summary>
     /// Border color (RGB).

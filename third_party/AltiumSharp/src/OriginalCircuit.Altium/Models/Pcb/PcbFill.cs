@@ -59,9 +59,10 @@ public sealed class PcbFill : IPcbFill
     public int UnionIndex { get; set; }
 
     /// <summary>
-    /// Whether this is a free primitive.
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this is an electrical primitive.
@@ -205,6 +206,36 @@ public sealed class PcbFill : IPcbFill
     /// Height of the fill (distance between corners in Y).
     /// </summary>
     public Coord Height => Coord.Abs(Corner2.Y - Corner1.Y);
+
+    /// <summary>
+    /// Moves this fill by the given offset, shifting both <see cref="Corner1"/> and <see cref="Corner2"/>.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy)
+    {
+        Corner1 = Corner1.Offset(dx, dy);
+        Corner2 = Corner2.Offset(dx, dy);
+    }
+
+    /// <summary>
+    /// Rotates this fill counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>.
+    /// A fill is an axis-aligned rectangle plus a separate <see cref="Rotation"/> spin, so the centre is
+    /// rotated about the pivot, the width/height (corner span) are preserved, and <paramref name="degrees"/>
+    /// is added to <see cref="Rotation"/> — keeping non-cardinal angles representable.
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot)
+    {
+        var halfW = Coord.Abs(Corner2.X - Corner1.X) / 2.0;
+        var halfH = Coord.Abs(Corner2.Y - Corner1.Y) / 2.0;
+        var center = new CoordPoint((Corner1.X + Corner2.X) / 2.0, (Corner1.Y + Corner2.Y) / 2.0)
+            .RotateAround(pivot, degrees);
+        Corner1 = new CoordPoint(center.X - halfW, center.Y - halfH);
+        Corner2 = new CoordPoint(center.X + halfW, center.Y + halfH);
+        Rotation = PcbRotation.Normalize360(Rotation + degrees);
+    }
 
     /// <summary>
     /// Creates a fluent builder for a new fill.

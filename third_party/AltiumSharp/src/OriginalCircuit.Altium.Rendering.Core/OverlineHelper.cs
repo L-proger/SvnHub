@@ -59,4 +59,18 @@ public static class OverlineHelper
         if (string.IsNullOrEmpty(text)) return string.Empty;
         return text.Replace("\\", "");
     }
+
+    internal static IReadOnlyList<Range> GetRanges(string text)
+    {
+        if (!text.Contains('\\')) return [];
+        var ranges = new List<Range>();
+        var start = 0;
+        foreach (var run in Parse(text))
+        {
+            var end = start + run.Text.Length;
+            if (run.HasOverline) ranges.Add(start..end);
+            start = end;
+        }
+        return ranges;
+    }
 }

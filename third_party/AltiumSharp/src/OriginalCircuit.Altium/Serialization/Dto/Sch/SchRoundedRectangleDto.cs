@@ -130,10 +130,13 @@ internal sealed partial record SchRoundedRectangleDto
     public int AreaColor { get; init; }
 
     /// <summary>
-    /// Gets or sets the line width (0=Small, 1=Medium, 2=Large).
+    /// Whole part of the border width in DXP units (10 mils each). Zero width denotes a hairline.
     /// </summary>
     [AltiumParameter("LINEWIDTH")]
     public int LineWidth { get; init; }
+
+    [AltiumParameter("LINEWIDTH_FRAC")]
+    public int LineWidthFrac { get; init; }
 
     /// <summary>
     /// Gets or sets the line style (0=Solid, 1=Dashed, 2=Dotted).

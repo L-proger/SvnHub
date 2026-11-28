@@ -6,8 +6,6 @@ namespace OriginalCircuit.Altium.Models.Sch;
 /// </summary>
 public sealed class SchTemplate
 {
-    private readonly List<object> _primitives = new();
-
     /// <summary>
     /// Path to the .SchDot template file applied to the sheet.
     /// </summary>
@@ -33,14 +31,19 @@ public sealed class SchTemplate
     /// </summary>
     public int IndexInSheet { get; set; }
 
-    /// <summary>
-    /// Graphical primitives owned by this template record. They are kept separate from the sheet's
-    /// normal top-level primitives so hidden template graphics do not render as real schematic content.
-    /// </summary>
-    public IReadOnlyList<object> Primitives => _primitives;
+    private readonly List<object> _ownedPrimitives = new();
 
     /// <summary>
-    /// Adds a primitive that is owned by this template record.
+    /// Graphical primitives that belong to this sheet template — the border lines, title-block text
+    /// and logo images drawn by the applied <c>.SchDot</c>. Altium stores them as records whose
+    /// <c>OWNERINDEX</c> points at this template record (type 39). They are kept here, separate from the
+    /// document's own top-level primitives, so they are not rendered or netlisted as regular schematic
+    /// content (which would double-draw the sheet frame/title block) while still round-tripping on write.
     /// </summary>
-    public void AddPrimitive(object primitive) => _primitives.Add(primitive);
+    public IReadOnlyList<object> OwnedPrimitives => _ownedPrimitives;
+
+    /// <summary>
+    /// Attaches a primitive owned by this template (its <c>OWNERINDEX</c> points at the template record).
+    /// </summary>
+    public void AddPrimitive(object primitive) => _ownedPrimitives.Add(primitive);
 }

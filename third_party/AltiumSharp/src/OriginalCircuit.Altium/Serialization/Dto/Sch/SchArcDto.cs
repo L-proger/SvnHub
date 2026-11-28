@@ -97,10 +97,14 @@ internal sealed partial record SchArcDto
     public int Color { get; init; }
 
     /// <summary>
-    /// Gets or sets the line width (0=Small, 1=Medium, 2=Large).
+    /// Whole DXP units of line width (10 mils per unit).
     /// </summary>
     [AltiumParameter("LINEWIDTH")]
     public int LineWidth { get; init; }
+
+    /// <summary>Fractional part of the width in internal coordinate units.</summary>
+    [AltiumParameter("LINEWIDTH_FRAC")]
+    public int LineWidthFrac { get; init; }
 
     /// <summary>
     /// Gets or sets the area (fill) color as a Win32 color value.

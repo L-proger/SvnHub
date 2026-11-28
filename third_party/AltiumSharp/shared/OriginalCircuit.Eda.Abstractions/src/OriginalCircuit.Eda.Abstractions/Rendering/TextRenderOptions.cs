@@ -52,4 +52,7 @@ public sealed record TextRenderOptions
 
     /// <summary>Vertical text alignment relative to the anchor point.</summary>
     public TextVAlign VerticalAlignment { get; init; } = TextVAlign.Baseline;
+
+    /// <summary>Ordered, disjoint ranges of characters to overline in the rendered font.</summary>
+    public IReadOnlyList<Range> Overlines { get; init; } = [];
 }

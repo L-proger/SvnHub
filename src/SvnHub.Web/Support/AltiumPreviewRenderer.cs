@@ -1,5 +1,6 @@
 using System.Text;
 using OriginalCircuit.Altium.Models.Pcb;
+using OriginalCircuit.Altium.Models.Project;
 using OriginalCircuit.Altium.Rendering;
 using OriginalCircuit.Altium.Rendering.Svg;
 using OriginalCircuit.Altium.Serialization.Readers;
@@ -22,14 +23,15 @@ public sealed class AltiumPreviewRenderer
         byte[] bytes,
         string path,
         AltiumPreviewSide side,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AltiumProject? project = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
 
         await using var input = new MemoryStream(bytes, writable: false);
         await using var output = new MemoryStream();
 
-        var renderer = new SvgRenderer();
+        var renderer = new SvgRenderer { SchematicFontEmScale = _fontEmbedder.GetSchematicEmScale };
         var options = new RenderOptions
         {
             Width = DefaultWidth,
@@ -41,6 +43,10 @@ public sealed class AltiumPreviewRenderer
         {
             case AltiumPreviewKind.SchematicDocument:
                 var schematic = new SchDocReader().Read(input);
+                schematic.FilePath = path.Replace('\\', '/');
+                schematic.FileName = Path.GetFileName(schematic.FilePath);
+                schematic.ProjectFileName = Path.GetFileName(project?.FilePath);
+                schematic.ProjectNetColors = project?.ReadNetColors();
                 await renderer.RenderAsync(schematic, output, options, cancellationToken);
                 break;
 

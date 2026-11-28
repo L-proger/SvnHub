@@ -205,17 +205,13 @@ internal sealed class SheetGraph
 
     private static IEnumerable<CoordPoint> PortConnectionPoints(SchPort port)
     {
-        // Per the renderer, Location IS the wire connection point at the body's vertical centre; the
-        // body extends right by Width on the same centre line. ConnectedEnd selects the wired end.
-        var left = port.Location;
-        var right = new CoordPoint(port.Location.X + port.Width, port.Location.Y);
         switch (port.ConnectedEnd)
         {
-            case 1: yield return left; break;
-            case 2: yield return right; break;
+            case 1: yield return port.Location; break;
+            case 2: yield return port.FarEnd; break;
             default:
-                yield return left;
-                yield return right;
+                yield return port.Location;
+                yield return port.FarEnd;
                 break;
         }
     }

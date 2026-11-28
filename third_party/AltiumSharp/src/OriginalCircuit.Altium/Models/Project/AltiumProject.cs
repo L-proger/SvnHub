@@ -1,4 +1,6 @@
+using System.Globalization;
 using OriginalCircuit.Altium.Diagnostics;
+using OriginalCircuit.Altium.Serialization;
 using OriginalCircuit.Altium.Serialization.Writers;
 using OriginalCircuit.Eda.Models.Pcb;
 using OriginalCircuit.Eda.Models.Sch;
@@ -53,6 +55,9 @@ public sealed class AltiumProject
     /// </summary>
     public bool HasByteOrderMark { get; set; } = true;
 
+    // Read from bytes that were not UTF-8 (and had no byte-order mark), so written back as Windows-1252.
+    internal bool IsWindows1252 { get; set; }
+
     /// <summary>The line terminator used when serializing. Altium uses CRLF.</summary>
     public string NewLine { get; set; } = "\r\n";
 
@@ -68,6 +73,51 @@ public sealed class AltiumProject
 
     /// <summary>The <c>[Design]</c> settings. The section is created on first access if absent.</summary>
     public ProjectDesignSettings Design => new(GetOrCreateSection("Design"));
+
+    /// <summary>Reads the project's schematic net highlight colours as Win32 BGR values.</summary>
+    public IReadOnlyDictionary<string, int> ReadNetColors()
+    {
+        var colors = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var section = GetSection("NetInfos");
+        if (section == null) return colors;
+        foreach (var entry in section.Entries)
+        {
+            string? name = null;
+            int? color = null;
+            foreach (var field in entry.Value.ParseParameters())
+            {
+                if (field.Name.Equals("NetName", StringComparison.OrdinalIgnoreCase))
+                    name = field.GetString();
+                else if (field.Name.Equals("NetColor", StringComparison.OrdinalIgnoreCase))
+                    color = ParseNetColor(field.Value);
+            }
+            if (!string.IsNullOrEmpty(name) && color.HasValue)
+                colors[name] = color.Value;
+        }
+        return colors;
+    }
+
+    private static int? ParseNetColor(ReadOnlySpan<char> value)
+    {
+        value = value.Trim();
+        if (value.StartsWith("$") && uint.TryParse(value[1..], NumberStyles.AllowHexSpecifier,
+            CultureInfo.InvariantCulture, out var bgr) && bgr <= 0xffffff)
+            return (int)bgr;
+        return NamedNetColors.TryGetValue(value.ToString(), out var color) ? color : null;
+    }
+
+    // Fixed Delphi TColor palette, in the same BGR order as numeric NetColor values.
+    private static readonly Dictionary<string, int> NamedNetColors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["clBlack"] = 0x000000, ["clMaroon"] = 0x000080, ["clGreen"] = 0x008000,
+        ["clOlive"] = 0x008080, ["clNavy"] = 0x800000, ["clPurple"] = 0x800080,
+        ["clTeal"] = 0x808000, ["clGray"] = 0x808080, ["clSilver"] = 0xc0c0c0,
+        ["clRed"] = 0x0000ff, ["clLime"] = 0x00ff00, ["clYellow"] = 0x00ffff,
+        ["clBlue"] = 0xff0000, ["clFuchsia"] = 0xff00ff, ["clAqua"] = 0xffff00,
+        ["clWhite"] = 0xffffff, ["clMoneyGreen"] = 0xc0dcc0, ["clSkyBlue"] = 0xf0caa6,
+        ["clCream"] = 0xf0fbff, ["clMedGray"] = 0xa4a0a0, ["clDkGray"] = 0x808080,
+        ["clLtGray"] = 0xc0c0c0
+    };
 
     /// <summary>The source documents of the project (<c>[DocumentN]</c> sections), in file order.</summary>
     public IReadOnlyList<ProjectDocument> Documents =>

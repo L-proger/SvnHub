@@ -24,6 +24,14 @@ public sealed class SchPort : ISchPort
     /// </summary>
     public int Style { get; set; }
 
+    /// <summary>Styles 4 to 7 run upward from the stored location.</summary>
+    public bool IsVertical => Style is >= 4 and <= 7;
+
+    /// <summary>The second terminal, one port width along its axis.</summary>
+    public CoordPoint FarEnd => IsVertical
+        ? new CoordPoint(Location.X, Location.Y + Width)
+        : new CoordPoint(Location.X + Width, Location.Y);
+
     /// <summary>
     /// Text alignment within the port.
     /// </summary>
@@ -149,9 +157,10 @@ public sealed class SchPort : ISchPort
     {
         get
         {
-            return new CoordRect(
-                Location,
-                new CoordPoint(Location.X + Width, Location.Y + Height));
+            var half = Height / 2;
+            return IsVertical
+                ? new CoordRect(new CoordPoint(Location.X - half, Location.Y), new CoordPoint(Location.X + half, FarEnd.Y))
+                : new CoordRect(new CoordPoint(Location.X, Location.Y - half), new CoordPoint(FarEnd.X, Location.Y + half));
         }
     }
 }

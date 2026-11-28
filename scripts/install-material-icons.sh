@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-5.35.0}"
+VERSION="${1:-5.40.0}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/src/SvnHub.Web/wwwroot/lib/material-icons"
 ICONS_DEST="$DEST/icons"

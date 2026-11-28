@@ -144,9 +144,10 @@ public sealed class PcbComponentBody : IPcbComponentBody
     public int UnionIndex { get; set; }
 
     /// <summary>
-    /// Whether this is a free primitive.
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this is an electrical primitive.
@@ -396,6 +397,53 @@ public sealed class PcbComponentBody : IPcbComponentBody
     /// Adds a point to the body outline.
     /// </summary>
     internal void AddPoint(CoordPoint point) => _outline.Add(point);
+
+    /// <summary>
+    /// Replaces the body outline (courtyard / 3D-body footprint) with the given vertices.
+    /// </summary>
+    /// <param name="points">The new outline vertices, in order.</param>
+    public void SetOutline(IEnumerable<CoordPoint> points)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        _outline.Clear();
+        _outline.AddRange(points);
+    }
+
+    /// <summary>
+    /// Moves this body by the given offset, shifting every outline vertex and the linked 3D-model
+    /// placement (<see cref="Model2DLocation"/>) so the 2D courtyard and the 3D model stay aligned.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy)
+    {
+        for (var i = 0; i < _outline.Count; i++)
+            _outline[i] = _outline[i].Offset(dx, dy);
+        Model2DLocation = Model2DLocation.Offset(dx, dy);
+    }
+
+    /// <summary>
+    /// Rotates this body counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>:
+    /// turns every outline vertex, moves the linked 3D-model placement (<see cref="Model2DLocation"/>) and
+    /// spins its in-plane board-placement angle (<see cref="Model2DRotation"/>), so the 2D courtyard and the
+    /// 3D model stay aligned with the rest of the footprint.
+    /// </summary>
+    /// <remarks>
+    /// The renderer's in-plane model rotation is the sum <c>Model3DRotZ + Model2DRotation</c>, so only
+    /// <see cref="Model2DRotation"/> is advanced here. <see cref="Model3DRotX"/>/<see cref="Model3DRotY"/>/
+    /// <see cref="Model3DRotZ"/> are the model's intrinsic mounting orientation (how the raw STEP sits on
+    /// the footprint) and must NOT change when the placed component is rotated — bumping <c>Model3DRotZ</c>
+    /// too would rotate the model twice, throwing the 3D body off its pads.
+    /// </remarks>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot)
+    {
+        for (var i = 0; i < _outline.Count; i++)
+            _outline[i] = _outline[i].RotateAround(pivot, degrees);
+        Model2DLocation = Model2DLocation.RotateAround(pivot, degrees);
+        Model2DRotation = PcbRotation.Normalize360(Model2DRotation + degrees);
+    }
 
     /// <summary>
     /// Creates a fluent builder for a new component body.

@@ -16,7 +16,7 @@ npm install --prefix "$TMP" --no-save --ignore-scripts \
   sigma@3.0.3 \
   graphology@0.26.0 \
   graphology-layout-forceatlas2@0.10.1 \
-  esbuild@0.28.1
+  esbuild@0.28.2
 
 NODE_PATH="$TMP/node_modules" \
   "$TMP/node_modules/.bin/esbuild" "$ENTRY" \

@@ -34,6 +34,19 @@ public sealed class PcbLibReader
 {
     private readonly Dictionary<string, string> _sectionKeys = new(StringComparer.OrdinalIgnoreCase);
     private List<AltiumDiagnostic> _diagnostics = new();
+    private readonly AltiumReaderOptions _options;
+
+    /// <summary>Creates a reader with <see cref="AltiumReaderOptions.Default"/>.</summary>
+    public PcbLibReader() : this(null)
+    {
+    }
+
+    /// <summary>Creates a reader with the given options (<see cref="AltiumReaderOptions.Default"/> when <c>null</c>).</summary>
+    public PcbLibReader(AltiumReaderOptions? options)
+    {
+        _options = options ?? AltiumReaderOptions.Default;
+    }
+
 
     /// <summary>
     /// Reads a PcbLib file from the specified path.
@@ -65,14 +78,26 @@ public sealed class PcbLibReader
     /// <returns>The parsed PCB footprint library.</returns>
     /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
     /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
-    public PcbLibrary Read(Stream stream)
+    public PcbLibrary Read(Stream stream) => Read(stream, CancellationToken.None);
+
+    /// <summary>
+    /// Reads a PcbLib file from a stream, checking <paramref name="cancellationToken"/> between
+    /// streams and records.
+    /// </summary>
+    /// <param name="stream">A readable stream containing compound file data. The stream is not closed.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="AltiumCorruptFileException">Thrown when the stream cannot be parsed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <remarks>This method is not thread-safe. Create a new reader instance per thread.</remarks>
+    public PcbLibrary Read(Stream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var accessor = CompoundFileAccessor.Open(stream, leaveOpen: true);
-            return Read(accessor);
+            return Read(accessor, cancellationToken);
         }
-        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not AltiumFileException and not OutOfMemoryException and not OperationCanceledException)
         {
             throw new AltiumCorruptFileException($"Failed to read PcbLib file: {ex.Message}", innerException: ex);
         }
@@ -84,13 +109,16 @@ public sealed class PcbLibReader
         var library = new PcbLibrary();
 
         // Read and preserve FileHeader trailing data (after version string)
+        cancellationToken.ThrowIfCancellationRequested();
         ReadFileHeader(accessor, library);
 
         // Preserve additional root-level streams/storages for round-trip fidelity
         // (FileVersionInfo, etc.)
+        cancellationToken.ThrowIfCancellationRequested();
         PreserveAdditionalRootStreams(accessor, library);
 
         // Read section keys mapping
+        cancellationToken.ThrowIfCancellationRequested();
         ReadSectionKeys(accessor, library);
 
         // Read library data (components list and their primitives)
@@ -302,14 +330,14 @@ public sealed class PcbLibReader
         // Parse 3D model streams (STEP data + metadata)
         if (libraryStorage.TryGetStorage("Models", out var modelsStorage))
         {
-            ReadModels(modelsStorage, library);
+            ReadModels(modelsStorage, library, new PayloadBudget(_options, _diagnostics));
         }
     }
 
     private static bool IsEmptyLibrarySubStorage(CompoundStorage storage)
         => storage.TryGetStream("Data") is not { } data || data.GetData().Length == 0;
 
-    private static void ReadModels(CompoundStorage modelsStorage, PcbLibrary library)
+    private static void ReadModels(CompoundStorage modelsStorage, PcbLibrary library, PayloadBudget budget)
     {
         // Data stream: parameter blocks with model metadata (EMBED, MODELSOURCE, ID, ROTX, ROTY,
         // ROTZ, DZ, CHECKSUM, NAME). STEP payloads live in numbered streams (0, 1, ...), zlib
@@ -319,9 +347,8 @@ public sealed class PcbLibReader
             : null;
 
         var models = PcbModel.ParseModels(dataBytes,
-            i => modelsStorage.TryGetStream(i.ToString(CultureInfo.InvariantCulture), out var modelStream)
-                ? modelStream.GetData()
-                : null);
+            i => modelsStorage.TryGetStream(i.ToString(CultureInfo.InvariantCulture), out var modelStream) ? modelStream : null,
+            budget);
 
         library.Models.AddRange(models);
     }
@@ -1385,7 +1412,11 @@ public sealed class PcbLibReader
         return track;
     }
 
-    internal static PcbText? ReadText(BinaryFormatReader reader, List<string> wideStrings)
+    internal static PcbText? ReadText(BinaryFormatReader reader, List<string> wideStrings) =>
+        ReadText(reader, i => i >= 0 && i < wideStrings.Count ? wideStrings[i] : null);
+
+    // wideString gives the wide text of an index, or null when the file has none for it.
+    internal static PcbText? ReadText(BinaryFormatReader reader, Func<int, string?> wideString)
     {
         var size = reader.ReadInt32();
         var sanitizedSize = size & BinaryFormatReader.BlockSizeMask;
@@ -1459,8 +1490,8 @@ public sealed class PcbLibReader
         // Read ASCII text (SubRecord 2)
         var asciiText = reader.ReadStringBlock();
         var text = asciiText;
-        if (wideStringIndex >= 0 && wideStringIndex < wideStrings.Count)
-            text = wideStrings[wideStringIndex];
+        if (wideString(wideStringIndex) is { } wide)
+            text = wide;
         if (string.IsNullOrEmpty(text))
             return null;
 

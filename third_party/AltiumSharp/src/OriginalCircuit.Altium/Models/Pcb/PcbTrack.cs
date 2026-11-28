@@ -67,9 +67,10 @@ public sealed class PcbTrack : IPcbTrack
     public bool PolygonOutline { get; set; }
 
     /// <summary>
-    /// Whether this is a free primitive (not owned by a component).
+    /// Whether this is a free primitive (not owned by a component). Derived from
+    /// <see cref="ComponentIndex"/> (&lt; 0 means free), which is the authoritative ownership signal.
     /// </summary>
-    public bool IsFreePrimitive { get; set; }
+    public bool IsFreePrimitive => ComponentIndex < 0;
 
     /// <summary>
     /// Whether this track is an electrical primitive.
@@ -215,6 +216,29 @@ public sealed class PcbTrack : IPcbTrack
     /// Gets the length of this track in mils.
     /// </summary>
     public double LengthMils => Start.DistanceTo(End);
+
+    /// <summary>
+    /// Moves this track by the given offset, shifting both <see cref="Start"/> and <see cref="End"/>.
+    /// </summary>
+    /// <param name="dx">The X offset.</param>
+    /// <param name="dy">The Y offset.</param>
+    public void Translate(Coord dx, Coord dy)
+    {
+        Start = Start.Offset(dx, dy);
+        End = End.Offset(dx, dy);
+    }
+
+    /// <summary>
+    /// Rotates this track counter-clockwise by <paramref name="degrees"/> about <paramref name="pivot"/>,
+    /// moving both <see cref="Start"/> and <see cref="End"/> (which encode its orientation).
+    /// </summary>
+    /// <param name="degrees">The rotation angle in degrees (counter-clockwise).</param>
+    /// <param name="pivot">The point to rotate about.</param>
+    public void Rotate(double degrees, CoordPoint pivot)
+    {
+        Start = Start.RotateAround(pivot, degrees);
+        End = End.RotateAround(pivot, degrees);
+    }
 
     /// <summary>
     /// Creates a fluent builder for a new track.

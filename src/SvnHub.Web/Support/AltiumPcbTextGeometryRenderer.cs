@@ -118,7 +118,7 @@ internal static class AltiumPcbTextGeometryRenderer
             Subpixel = true,
         };
         using var paint = new SKPaint();
-        using var localPath = new SKPath { FillType = SKPathFillType.EvenOdd };
+        using var pathBuilder = new SKPathBuilder { FillType = SKPathFillType.EvenOdd };
 
         var lines = NormalizeLines(content);
         var lineSpacing = Math.Max(font.Spacing, fontSize * 1.2f);
@@ -147,11 +147,10 @@ internal static class AltiumPcbTextGeometryRenderer
             var baseline = lineIndex * lineSpacing;
             for (var glyphIndex = 0; glyphIndex < glyphs.Length; glyphIndex++)
             {
-                var glyphPath = font.GetGlyphPath(glyphs[glyphIndex]);
+                using var glyphPath = font.GetGlyphPath(glyphs[glyphIndex]);
                 if (glyphPath is not null)
                 {
-                    localPath.AddPath(glyphPath, cursor, baseline, SKPathAddMode.Append);
-                    glyphPath.Dispose();
+                    pathBuilder.AddPath(glyphPath, cursor, baseline);
                 }
 
                 cursor += widths[glyphIndex];
@@ -160,6 +159,7 @@ internal static class AltiumPcbTextGeometryRenderer
             maxAdvance = Math.Max(maxAdvance, cursor);
         }
 
+        using var localPath = pathBuilder.Detach();
         if (localPath.IsEmpty)
         {
             return null;
@@ -250,20 +250,20 @@ internal static class AltiumPcbTextGeometryRenderer
                 var bounds = new SKRect[glyphs.Length];
                 font.GetGlyphWidths(glyphs, widths, bounds, paint);
 
-                var linePath = new SKPath { FillType = SKPathFillType.EvenOdd };
+                using var lineBuilder = new SKPathBuilder { FillType = SKPathFillType.EvenOdd };
                 var cursor = 0f;
                 for (var glyphIndex = 0; glyphIndex < glyphs.Length; glyphIndex++)
                 {
-                    var glyphPath = font.GetGlyphPath(glyphs[glyphIndex]);
+                    using var glyphPath = font.GetGlyphPath(glyphs[glyphIndex]);
                     if (glyphPath is not null)
                     {
-                        linePath.AddPath(glyphPath, cursor, 0, SKPathAddMode.Append);
-                        glyphPath.Dispose();
+                        lineBuilder.AddPath(glyphPath, cursor, 0);
                     }
 
                     cursor += widths[glyphIndex];
                 }
 
+                var linePath = lineBuilder.Detach();
                 if (linePath.IsEmpty)
                 {
                     linePath.Dispose();
@@ -287,7 +287,7 @@ internal static class AltiumPcbTextGeometryRenderer
                 _ => -frame.HeightMils / 2.0 - (overallMinY + overallMaxY) / 2.0,
             };
 
-            using var localPath = new SKPath { FillType = SKPathFillType.EvenOdd };
+            using var pathBuilder = new SKPathBuilder { FillType = SKPathFillType.EvenOdd };
             for (var lineIndex = 0; lineIndex < linePaths.Count; lineIndex++)
             {
                 var line = linePaths[lineIndex];
@@ -313,12 +313,11 @@ internal static class AltiumPcbTextGeometryRenderer
                         _ => -bounds.Left,
                 };
 
-                using var translatedLine = new SKPath();
                 var baseline = GetLineBaseline(line.LineIndex, lines.Length, lineSpacing);
-                line.Path.Transform(SKMatrix.CreateTranslation((float)dx, (float)(dy + baseline)), translatedLine);
-                localPath.AddPath(translatedLine, SKPathAddMode.Append);
+                pathBuilder.AddPath(line.Path, (float)dx, (float)(dy + baseline));
             }
 
+            using var localPath = pathBuilder.Detach();
             if (localPath.IsEmpty)
             {
                 return null;
