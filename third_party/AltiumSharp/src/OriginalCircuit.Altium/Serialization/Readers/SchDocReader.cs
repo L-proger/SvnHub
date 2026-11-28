@@ -458,7 +458,7 @@ public sealed class SchDocReader
             SchRecordType.Pin => CreatePin(parameters, paramCollection),
             SchRecordType.Line => CreateLine(paramCollection),
             SchRecordType.Rectangle => CreateRectangle(paramCollection),
-            SchRecordType.Label => CreateLabel(paramCollection),
+            SchRecordType.Label => SchLibReader.CreateLabel(parameters, paramCollection),
             SchRecordType.Wire => CreateWire(parameters, paramCollection),
             SchRecordType.Polyline => CreatePolyline(parameters, paramCollection),
             SchRecordType.Polygon => CreatePolygon(parameters, paramCollection),
@@ -482,8 +482,11 @@ public sealed class SchDocReader
             SchRecordType.Port => CreatePort(paramCollection),
             SchRecordType.SheetSymbol => CreateSheetSymbol(paramCollection),
             SchRecordType.SheetEntry => CreateSheetEntry(paramCollection),
-            SchRecordType.SheetName => CreateSheetSymbolLabel(paramCollection, isFileName: false),
-            SchRecordType.SheetFileName => CreateSheetSymbolLabel(paramCollection, isFileName: true),
+            SchRecordType.SheetName or SchRecordType.SheetFileName => new SheetLabelMarker
+            {
+                Label = SchLibReader.CreateLabel(parameters, paramCollection),
+                IsFileName = recordType == SchRecordType.SheetFileName
+            },
             SchRecordType.Blanket => CreateBlanket(parameters, paramCollection),
             SchRecordType.ParameterSet => CreateParameterSet(paramCollection),
             SchRecordType.ImplementationList => "ImplementationList", // Container marker
@@ -756,32 +759,6 @@ public sealed class SchDocReader
             IsTransparent = dto.Transparent,
             Color = dto.Color,
             FillColor = dto.AreaColor,
-            OwnerIndex = dto.OwnerIndex,
-            IsNotAccessible = dto.IsNotAccessible,
-            IndexInSheet = dto.IndexInSheet,
-            OwnerPartId = dto.OwnerPartId,
-            OwnerPartDisplayMode = dto.OwnerPartDisplayMode,
-            GraphicallyLocked = dto.GraphicallyLocked,
-            Disabled = dto.Disabled,
-            Dimmed = dto.Dimmed,
-            UniqueId = dto.UniqueId
-        };
-    }
-
-    private static SchLabel CreateLabel(ParameterCollection p)
-    {
-        var dto = Dto.Sch.SchLabelDto.FromParameters(p);
-        return new SchLabel
-        {
-            Text = dto.Text ?? string.Empty,
-            Location = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
-            FontId = dto.FontId,
-            Justification = (TextJustification)dto.Justification,
-            Rotation = dto.Orientation * 90.0,
-            Color = dto.Color,
-            IsMirrored = dto.IsMirrored,
-            IsHidden = dto.IsHidden,
-            AreaColor = dto.AreaColor,
             OwnerIndex = dto.OwnerIndex,
             IsNotAccessible = dto.IsNotAccessible,
             IndexInSheet = dto.IndexInSheet,
@@ -1434,9 +1411,6 @@ public sealed class SchDocReader
         public required SchLabel Label { get; init; }
         public required bool IsFileName { get; init; }
     }
-
-    private static SheetLabelMarker CreateSheetSymbolLabel(ParameterCollection p, bool isFileName) =>
-        new() { Label = CreateLabel(p), IsFileName = isFileName };
 
     private static SchBlanket CreateBlanket(Dictionary<string, string> parameters, ParameterCollection p)
     {

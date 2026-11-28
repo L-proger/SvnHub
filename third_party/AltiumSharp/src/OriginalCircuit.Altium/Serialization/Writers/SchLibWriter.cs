@@ -648,7 +648,7 @@ public sealed class SchLibWriter
         AddNonZero(parameters, "Justification", (int)label.Justification);
         AddNonZero(parameters, "Color", label.Color); // Color precedes FontID
         parameters["FontID"] = label.FontId.ToString(CultureInfo.InvariantCulture);
-        parameters["Text"] = label.Text;
+        AddTextParameter(parameters, label.Text, label.TextIsUtf8);
         AddNonZero(parameters, "AreaColor", label.AreaColor);
         AddBool(parameters, "IsHidden", label.IsHidden);
         AddBool(parameters, "IsMirrored", label.IsMirrored);

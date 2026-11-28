@@ -10,6 +10,9 @@ public sealed class SchLabel : ISchLabel
     /// <inheritdoc />
     public string Text { get; set; } = string.Empty;
 
+    /// <summary>Whether the label was stored with the %UTF8%Text key.</summary>
+    public bool TextIsUtf8 { get; set; }
+
     /// <inheritdoc />
     public CoordPoint Location { get; set; }
 

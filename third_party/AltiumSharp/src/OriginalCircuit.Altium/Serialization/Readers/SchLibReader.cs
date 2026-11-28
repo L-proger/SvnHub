@@ -1056,7 +1056,7 @@ public sealed class SchLibReader
             SchRecordType.Pin => CreatePin(parameters),
             SchRecordType.Line => CreateLine(parameters),
             SchRecordType.Rectangle => CreateRectangle(parameters),
-            SchRecordType.Label => CreateLabel(parameters),
+            SchRecordType.Label => CreateLabel(parameters, ToParameterCollection(parameters)),
             SchRecordType.Wire => CreateWire(parameters),
             SchRecordType.Polyline => CreatePolyline(parameters),
             SchRecordType.Polygon => CreatePolygon(parameters),
@@ -1349,14 +1349,15 @@ public sealed class SchLibReader
         };
     }
 
-    private static SchLabel CreateLabel(Dictionary<string, string> parameters)
+    internal static SchLabel CreateLabel(Dictionary<string, string> parameters, ParameterCollection paramCollection)
     {
-        var paramCollection = ToParameterCollection(parameters);
         var dto = SchLabelDto.FromParameters(paramCollection);
+        var (text, isUtf8) = ReadTextParameter(parameters, dto.Text);
 
         return new SchLabel
         {
-            Text = dto.Text ?? string.Empty,
+            Text = text,
+            TextIsUtf8 = isUtf8,
             Location = new CoordPoint(CoordFromDxp(dto.LocationX, dto.LocationXFrac), CoordFromDxp(dto.LocationY, dto.LocationYFrac)),
             FontId = dto.FontId,
             Justification = (TextJustification)dto.Justification,
