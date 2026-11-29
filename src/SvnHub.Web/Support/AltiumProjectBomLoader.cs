@@ -121,14 +121,71 @@ public sealed class AltiumProjectBomLoader
 
     public async Task<AltiumProject?> FindProjectForDocumentAsync(
         string repoLocalPath, Guid repoId, Guid userId, string documentPath, long revision,
-        long maxFileBytes, CancellationToken cancellationToken)
+        long maxFileBytes, CancellationToken cancellationToken, string? projectPath = null)
     {
+        if (projectPath is not null)
+        {
+            projectPath = RepositoryPath.Normalize(projectPath);
+            if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath) ||
+                _access.GetAccess(userId, repoId, projectPath) < AccessLevel.Read)
+                return null;
+
+            var manifest = await ReadProjectManifestAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
+            return manifest.Documents.Any(d => string.Equals(ResolveProjectDocumentPath(projectPath, d.DocumentPath),
+                documentPath, StringComparison.OrdinalIgnoreCase)) ? manifest : null;
+        }
+
         await foreach (var (_, project) in FindReferencingProjectsAsync(
                            repoLocalPath, repoId, userId, documentPath, revision, maxFileBytes, cancellationToken))
         {
             return project;
         }
         return null;
+    }
+
+    public async Task<IReadOnlyList<AltiumProjectFile>> ListDocumentsAsync(
+        string repoLocalPath, Guid repoId, Guid userId, string projectPath, long revision,
+        long maxFileBytes, CancellationToken cancellationToken)
+    {
+        var access = _access.CreateEvaluationContext(userId);
+        if (access.GetAccess(repoId, projectPath) < AccessLevel.Read)
+            throw new InvalidOperationException("You do not have read access to this Altium project.");
+
+        var project = await ReadProjectManifestAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
+        var directories = new Dictionary<string, ILookup<string, SvnTreeEntry>>(StringComparer.Ordinal);
+        var files = new List<AltiumProjectFile>();
+        foreach (var document in project.Documents)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (document.DocumentPath?.Trim() is not { Length: > 0 } name) continue;
+            var path = ResolveProjectDocumentPath(projectPath, name);
+            string? availablePath = null;
+            if (path is not null && access.GetAccess(repoId, path) >= AccessLevel.Read)
+            {
+                var directory = RepositoryPath.GetParent(path);
+                if (!directories.TryGetValue(directory, out var entries))
+                {
+                    IReadOnlyList<SvnTreeEntry> listing;
+                    try
+                    {
+                        listing = await _svnlook.ListTreeAsync(repoLocalPath, directory, revision, cancellationToken);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // A manifest may refer to a directory absent from this revision.
+                        listing = [];
+                    }
+                    entries = listing.Where(e => !e.IsDirectory).ToLookup(e => e.Name, StringComparer.OrdinalIgnoreCase);
+                    directories.Add(directory, entries);
+                }
+                var matches = entries[Path.GetFileName(path)].ToArray();
+                var match = matches.FirstOrDefault(e => e.Path == path) ?? (matches.Length == 1 ? matches[0] : null);
+                if (match is not null && access.GetAccess(repoId, match.Path) >= AccessLevel.Read)
+                    availablePath = match.Path;
+            }
+            files.Add(new AltiumProjectFile(name, availablePath));
+        }
+        return files;
     }
 
     private async IAsyncEnumerable<(string Path, AltiumProject Project)> FindReferencingProjectsAsync(
@@ -340,7 +397,7 @@ public sealed class AltiumProjectBomLoader
         await EnsureServeableFileAsync(repoLocalPath, projectPath, revision, maxFileBytes, cancellationToken);
         var bytes = await _svnlook.CatBytesAsync(repoLocalPath, projectPath, revision, cancellationToken);
         using var stream = new MemoryStream(bytes, writable: false);
-        var project = new PrjPcbReader().Read(stream);
+        var project = new PrjPcbReader().Read(stream, cancellationToken);
         project.FilePath = projectPath;
         return project;
     }
@@ -353,7 +410,8 @@ public sealed class AltiumProjectBomLoader
         }
 
         var normalizedDocumentPath = documentPath.Replace('\\', '/').Trim();
-        if (normalizedDocumentPath.Length == 0 || normalizedDocumentPath.Contains(':', StringComparison.Ordinal))
+        if (normalizedDocumentPath.Length == 0 || normalizedDocumentPath.StartsWith("//", StringComparison.Ordinal) ||
+            normalizedDocumentPath.Contains(':', StringComparison.Ordinal))
         {
             return null;
         }
@@ -447,6 +505,11 @@ public sealed class AltiumProjectBomLoader
 public sealed record AltiumProjectBom(
     string ProjectPath,
     IReadOnlyDictionary<string, AltiumBomRow> Rows);
+
+public sealed record AltiumProjectFile(string DocumentPath, string? RepositoryFile)
+{
+    public bool CanPreview => RepositoryFile is not null && AltiumPreviewFileClassifier.IsPreviewablePath(RepositoryFile);
+}
 
 public sealed record AltiumProjectBomRenderSource(
     string ProjectPath,

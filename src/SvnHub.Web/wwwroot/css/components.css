@@ -245,6 +245,27 @@
   font-size: 0.875rem;
 }
 
+.altium-project-layout {
+  display: grid;
+  grid-template-columns: minmax(12rem, 22%) minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.altium-project-layout nav {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.altium-project-layout a[aria-current="page"] {
+  color: var(--bs-body-color);
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .altium-project-layout { grid-template-columns: minmax(0, 1fr); }
+  .altium-project-layout nav { max-height: 12rem; }
+}
+
 .altium-preview-3d,
 .altium-preview-frame {
   display: block;

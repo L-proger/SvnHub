@@ -1,0 +1,47 @@
+@model SvnHub.Web.Pages.Repos.FileModel
+@{
+    var altiumTopUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, side = "top", projectPath = Model.IsAltiumProjectDocument ? Model.Path : null }, null);
+    var altiumBottomUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, side = "bottom", projectPath = Model.IsAltiumProjectDocument ? Model.Path : null }, null);
+    var altium3dUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, mode = "3d" }, null);
+}
+<div class="altium-preview" data-altium-preview>
+    <div class="altium-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
+        <div>
+            <div class="fw-semibold">@Model.AltiumPreviewLabel</div>
+            <div class="text-muted small">@System.IO.Path.GetFileName(Model.AltiumDocumentPath)</div>
+        </div>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-reset>Reset view</button>
+            @if (Model.IsAltiumPcbDocument)
+            {
+                <div class="btn-group btn-group-sm" role="group" aria-label="Board view">
+                    <button type="button" class="btn btn-outline-secondary" data-altium-mode="2d" aria-pressed="false">2D</button>
+                    <button type="button" class="btn btn-outline-secondary active" data-altium-mode="3d" aria-pressed="true">3D</button>
+                </div>
+                <div class="btn-group btn-group-sm" role="group" aria-label="Board side">
+                    <button type="button"
+                            class="btn btn-outline-secondary active"
+                            data-altium-side="top"
+                            aria-pressed="true"
+                            data-altium-url="@altiumTopUrl">Top</button>
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            data-altium-side="bottom"
+                            aria-pressed="false"
+                            data-altium-url="@altiumBottomUrl">Bottom</button>
+                </div>
+            }
+        </div>
+    </div>
+    <iframe class="altium-preview-frame"
+            title="@System.IO.Path.GetFileName(Model.AltiumDocumentPath)"
+            sandbox="allow-same-origin"
+            hidden="@Model.IsAltiumPcbDocument"
+            src="@(Model.IsAltiumPcbDocument ? null : altiumTopUrl)">
+    </iframe>
+    @if (Model.IsAltiumPcbDocument)
+    {
+        <div class="altium-preview-3d" data-altium-stage data-altium-url="@altium3dUrl"></div>
+        <div class="small text-muted mt-1" role="status" data-altium-status hidden></div>
+    }
+</div>

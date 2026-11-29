@@ -83,6 +83,9 @@ public sealed class FileModel : PageModel
     public bool IsInteractiveBomPreview { get; private set; }
     public bool IsAltiumPcbDocument { get; private set; }
     public bool IsAltiumProjectDocument { get; private set; }
+    public IReadOnlyList<AltiumProjectFile> ProjectDocuments { get; private set; } = [];
+    public AltiumProjectFile? ActiveProjectDocument { get; private set; }
+    public string AltiumDocumentPath => ActiveProjectDocument?.RepositoryFile ?? Path;
     public string AltiumPreviewLabel { get; private set; } = "";
     public string ImageContentType { get; private set; } = "application/octet-stream";
     public string Language { get; private set; } = "plaintext";
@@ -114,7 +117,7 @@ public sealed class FileModel : PageModel
         !IsInteractiveBomPreview &&
         (IsMarkdown || LineCount is not null);
 
-    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken)
+    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken, string? document = null)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -182,6 +185,18 @@ public sealed class FileModel : PageModel
             {
                 PreviewUnavailableMessage =
                     $"Preview is disabled for files larger than {MaxPreviewSizeLabel}. This file is {FileSizeLabel}.";
+                return Page();
+            }
+
+            if (IsAltiumProjectDocument)
+            {
+                ProjectDocuments = await _altiumProjects.ListDocumentsAsync(repo.LocalPath, repo.Id, userId.Value,
+                    Path, Revision, maxPreviewBytes, cancellationToken);
+                ActiveProjectDocument = document is null
+                    ? ProjectDocuments.FirstOrDefault(d => d.CanPreview)
+                    : ProjectDocuments.FirstOrDefault(d => d.CanPreview && d.DocumentPath == document);
+                if (document is not null && ActiveProjectDocument is null) return NotFound();
+                if (ActiveProjectDocument is not null) SetAltiumPreview(AltiumDocumentPath);
                 return Page();
             }
 
@@ -256,11 +271,7 @@ public sealed class FileModel : PageModel
 
             if (AltiumPreviewFileClassifier.IsPreviewablePath(Path))
             {
-                var altiumKind = AltiumPreviewFileClassifier.GetKind(Path);
-                ClearTextPreviewState();
-                IsAltiumPreview = true;
-                IsAltiumPcbDocument = altiumKind == AltiumPreviewKind.PcbDocument;
-                AltiumPreviewLabel = AltiumPreviewFileClassifier.Describe(altiumKind);
+                SetAltiumPreview(Path);
                 return Page();
             }
 
@@ -365,6 +376,14 @@ public sealed class FileModel : PageModel
             IncomingRepositoryCount = 0;
             IncomingReferenceCount = 0;
         }
+    }
+
+    private void SetAltiumPreview(string path)
+    {
+        var kind = AltiumPreviewFileClassifier.GetKind(path);
+        IsAltiumPreview = true;
+        IsAltiumPcbDocument = kind == AltiumPreviewKind.PcbDocument;
+        AltiumPreviewLabel = AltiumPreviewFileClassifier.Describe(kind);
     }
 
     private void ClearTextPreviewState()
@@ -608,7 +627,8 @@ public sealed class FileModel : PageModel
         long? rev,
         string? side,
         string? mode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? projectPath = null)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -665,7 +685,7 @@ public sealed class FileModel : PageModel
                 : AltiumPreviewSide.Top;
             var project = AltiumPreviewFileClassifier.GetKind(Path) == AltiumPreviewKind.SchematicDocument
                 ? await _altiumProjects.FindProjectForDocumentAsync(repo.LocalPath, repo.Id, userId.Value, Path,
-                    effectiveRev, maxServeBytes, cancellationToken)
+                    effectiveRev, maxServeBytes, cancellationToken, projectPath)
                 : null;
             var svg = await _altiumPreview.RenderSvgAsync(bytes, Path, previewSide, cancellationToken, project);
 
