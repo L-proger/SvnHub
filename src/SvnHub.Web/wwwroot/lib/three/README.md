@@ -1,0 +1,1 @@
+Three.js 0.180.0 is distributed under the MIT license in LICENSE. The two core ES modules, OrbitControls and RoomEnvironment come from the three npm package. The addon imports point to the local module so PCB previews work offline.

@@ -1848,8 +1848,9 @@ public sealed class PcbLibReader
         result.StandoffHeight = Mil("STANDOFFHEIGHT");
         result.OverallHeight = Mil("OVERALLHEIGHT");
         result.BodyProjection = Int("BODYPROJECTION");
-        result.BodyColor3D = Int("BODYCOLOR3D");
-        result.BodyOpacity3D = Dbl("BODYOPACITY3D");
+        if (parameters.ContainsKey("BODYCOLOR3D")) result.BodyColor3D = Int("BODYCOLOR3D");
+        if (parameters.ContainsKey("BODYOPACITY3D")) result.BodyOpacity3D = Dbl("BODYOPACITY3D");
+        result.OverrideColor = Bool("OVERRIDECOLOR");
         if (parameters.TryGetValue("IDENTIFIER", out var identifier)) result.Identifier = DecodeBodyAsciiCodes(identifier);
         if (parameters.TryGetValue("TEXTURE", out var texture)) result.Texture = texture;
         result.TextureCenterX = Mil("TEXTURECENTERX");

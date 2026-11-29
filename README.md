@@ -81,6 +81,23 @@ host, and port, without a path) to `SvnHub:McpAllowedOrigins`. Docker deployment
 can set one origin through `SVNHUB_MCP_ALLOWED_ORIGIN`; additional origins can be
 configured as `SvnHub__McpAllowedOrigins__1`, `__2`, and so on.
 
+## Altium PCB preview
+
+Open a `.PcbDoc` and select **3D** to load the assembly from the displayed SVN revision. Drag to orbit, right-drag to pan and scroll to zoom. **Top**, **Bottom** and **Reset view** frame the board. Switch back to **2D** to inspect the layout.
+
+The 3D view uses the board outline, drills, layer-stack thickness, artwork for both sides, extruded bodies and embedded STEP models. It applies saved colours and opacity and uses STEP surface finishes where available. A status message lists unresolved bodies.
+
+Close-ups rasterize the visible area from vector artwork. The surface normal map uses outer copper and solder-mask thickness from the stack when available. Exposed pads, mask and silkscreen have distinct reflective finishes.
+
+A procedural studio supplies the background and environment reflections. Height maps captured from both sides of the assembly attenuate ambient light and reflections near opaque components.
+
+## Altium viewer backlog
+
+- Open a `.PrjPcb` as a project. List its referenced documents, switch the active schematic or board in one viewer, and open other file types through their existing previews. Keep navigation within the selected SVN revision and the user's read permissions.
+- Select a PCB track to inspect its net, layer and width. Highlight that net's copper tracks, arcs, vias and pads across layers and keep the selection when flipping the board.
+- Show the schematic and board side by side. Selecting a track or pad should locate its wires and pins on the relevant sheets. Selecting a schematic pin should locate its board pad. Use component identity and pin mapping to verify matches, support multiple sheets and component parts, and keep the current zoom when inspecting large power nets.
+- Resolve external component models from SVN libraries and export studio-lit still images.
+
 ## Runtime Data
 
 Keep SvnHub runtime data outside the Git checkout. The data directory contains:

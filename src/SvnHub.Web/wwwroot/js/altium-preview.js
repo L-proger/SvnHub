@@ -153,21 +153,81 @@
     }
 
     frame.addEventListener('load', attachSvgInteractions);
-    resetButton?.addEventListener('click', resetView);
+    const stage = root.querySelector('[data-altium-stage]');
+    const status = root.querySelector('[data-altium-status]');
+    const modes = Array.from(root.querySelectorAll('[data-altium-mode]'));
+    const moduleUrl = new URL('altium-board-3d.js', document.currentScript.src);
+    let mode = '2d';
+    let side = 'top';
+    let view = null;
+    let loading = null;
+    let resetBoardView = null;
+
+    function select(items, active) {
+        for (const item of items) {
+            item.classList.toggle('active', item === active);
+            item.setAttribute('aria-pressed', String(item === active));
+        }
+    }
+
+    function showSvg() {
+        const url = buttons.find(button => button.dataset.altiumSide === side)?.dataset.altiumUrl;
+        if (url && frame.getAttribute('src') !== url) frame.src = url;
+    }
+
+    function setStatus(message) {
+        status.textContent = message;
+        status.hidden = mode !== '3d' || !message;
+    }
+
+    async function showMode(button) {
+        mode = button.dataset.altiumMode;
+        select(modes, button);
+        stage.hidden = mode !== '3d';
+        frame.hidden = mode === '3d';
+        if (mode === '2d') {
+            status.hidden = true;
+            showSvg();
+            return;
+        }
+        if (stage.dataset.side !== side) resetBoardView?.(side);
+        stage.dataset.side = side;
+        if (view) return setStatus(view.notice);
+        if (loading) return setStatus(status.textContent);
+        setStatus('Loading 3D board…');
+        stage.setAttribute('aria-busy', 'true');
+        try {
+            loading = import(moduleUrl.href).then(module => module.createBoardView(
+                stage, stage.dataset.altiumUrl, setStatus, reset => { resetBoardView = reset; }));
+            view = await loading;
+            setStatus(view.notice);
+        } catch (error) {
+            resetBoardView = null;
+            setStatus('Could not open the 3D board. ' + error.message);
+        } finally {
+            loading = null;
+            stage.setAttribute('aria-busy', 'false');
+        }
+    }
+
+    for (const button of modes) button.addEventListener('click', () => showMode(button));
+    const boardMode = modes.find(button => button.dataset.altiumMode === '3d');
+    if (boardMode) void showMode(boardMode);
+
+    resetButton?.addEventListener('click', () => {
+        if (mode === '3d') resetBoardView?.(side);
+        else resetView();
+    });
 
     buttons.forEach((button) => {
         button.addEventListener('click', () => {
-            const url = button.getAttribute('data-altium-url');
-            if (!url || button.classList.contains('active')) return;
-
-            buttons.forEach((item) => {
-                item.classList.remove('active');
-                item.setAttribute('aria-pressed', 'false');
-            });
-
-            button.classList.add('active');
-            button.setAttribute('aria-pressed', 'true');
-            frame.src = url;
+            side = button.dataset.altiumSide;
+            select(buttons, button);
+            if (mode === '2d') showSvg();
+            else {
+                stage.dataset.side = side;
+                resetBoardView?.(side);
+            }
         });
     });
 })();

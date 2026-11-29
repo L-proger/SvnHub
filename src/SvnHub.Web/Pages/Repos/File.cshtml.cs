@@ -607,6 +607,7 @@ public sealed class FileModel : PageModel
         string? path,
         long? rev,
         string? side,
+        string? mode,
         CancellationToken cancellationToken)
     {
         RepoName = repoName;
@@ -652,6 +653,13 @@ public sealed class FileModel : PageModel
             }
 
             var bytes = await _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
+            if (mode == "3d")
+            {
+                if (AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
+                    return BadRequest("3D preview requires a PCB document.");
+                Response.Headers["X-Content-Type-Options"] = "nosniff";
+                return new JsonResult(await AltiumBoardScene.BuildAsync(bytes, cancellationToken));
+            }
             var previewSide = string.Equals(side, "bottom", StringComparison.OrdinalIgnoreCase)
                 ? AltiumPreviewSide.Bottom
                 : AltiumPreviewSide.Top;

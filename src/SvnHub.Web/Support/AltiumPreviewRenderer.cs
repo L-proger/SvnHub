@@ -51,7 +51,8 @@ public sealed class AltiumPreviewRenderer
                 break;
 
             case AltiumPreviewKind.PcbDocument:
-                var board = new PcbDocReader().Read(input);
+                var board = new PcbDocReader(new OriginalCircuit.Altium.AltiumReaderOptions
+                    { ReadEmbeddedPayloads = false }).Read(input, cancellationToken);
                 var style = PcbRealisticStyle.GreenEnig.For(ToPcbViewSide(side));
                 await renderer.RenderRealisticAsync(board, output, options, style, cancellationToken);
                 break;

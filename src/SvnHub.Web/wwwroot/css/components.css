@@ -245,6 +245,7 @@
   font-size: 0.875rem;
 }
 
+.altium-preview-3d,
 .altium-preview-frame {
   display: block;
   width: 100%;
@@ -258,6 +259,19 @@
 
 .altium-preview-frame.is-panning {
   cursor: grabbing;
+}
+
+.altium-preview-3d canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+  touch-action: none;
+}
+
+.altium-preview-3d[hidden],
+.altium-preview-frame[hidden] {
+  display: none;
 }
 
 .dxf-preview-layout {
