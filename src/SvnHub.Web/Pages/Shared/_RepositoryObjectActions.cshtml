@@ -16,10 +16,14 @@
                         onclick="@(!action.RequiresCommitMessage && !string.IsNullOrWhiteSpace(action.Confirm) ? $"return confirm('{action.Confirm}');" : null)">@action.Text</button>
             </form>
         }
-        else if (action.IsCopy || action.IsUploadOpenButton)
+        else if (action.IsCopy)
         {
             <button type="button" class="@css" data-copy-text="@action.CopyText" data-copy-from="@action.CopyFrom"
-                    data-copy-msg="@action.CopyMessageTarget" data-upload-open="@action.UploadOpenTarget">@action.Text</button>
+                    data-copy-msg="@action.CopyMessageTarget">@action.Text</button>
+        }
+        else if (action.IsUploadOpenButton)
+        {
+            <button type="button" class="@css" data-upload-open="@action.UploadOpenTarget">@action.Text</button>
         }
         else
         {

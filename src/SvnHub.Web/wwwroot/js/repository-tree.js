@@ -59,9 +59,9 @@
     }
   }
 
-  document.querySelectorAll('[data-upload-open]').forEach((btn) => {
+  document.querySelectorAll('[data-upload-open="files"], [data-upload-open="folder"]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      setMode(btn.getAttribute('data-upload-open') || 'files');
+      setMode(btn.dataset.uploadOpen);
       modal.show();
     });
   });
