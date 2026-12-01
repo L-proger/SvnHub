@@ -3,7 +3,6 @@
 @{
     ViewData["Title"] = $"{Model.RepoName} - {Model.Path}";
     var isAltiumWorkspace = Model.IsAltiumProjectDocument || Model.IsAltiumPreview;
-    var breadcrumb = new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision);
     var lineCount = !Model.IsImage &&
         !Model.IsPdf &&
         !Model.IsGerberPreview &&
@@ -17,17 +16,10 @@
             : null;
 
     var fileActions = new List<RepositoryObjectActionModel>();
+    var moreActions = new List<RepositoryObjectActionModel>();
     if (Model.CanEdit)
     {
-        fileActions.Add(new RepositoryObjectActionModel(
-            "Delete",
-            ButtonClass: "btn-outline-danger",
-            FormAction: Url.Page("/Repos/File", "Delete", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path) }),
-            Confirm: "Delete this file from SVN? This will create a new revision.",
-            RequiresCommitMessage: true,
-            HiddenFields: new Dictionary<string, string?> { ["path"] = Model.Path }));
-
-        fileActions.Add(new RepositoryObjectActionModel(
+        moreActions.Add(new RepositoryObjectActionModel(
             "Edit",
             Href: Url.Page("/Repos/Edit", null, new { repoName = Model.RepoName, path = Model.Path })));
     }
@@ -38,11 +30,12 @@
         {
             fileActions.Add(new RepositoryObjectActionModel(
                 "Interactive BOM",
+                ButtonClass: "repo-action-link",
                 Href: Url.Page("/Repos/InteractiveBom", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision }),
                 OpenInNewTab: true));
         }
 
-        fileActions.Add(new RepositoryObjectActionModel(
+        moreActions.Add(new RepositoryObjectActionModel(
             "Raw",
             Href: Url.Page("/Repos/Raw", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision }),
             OpenInNewTab: true));
@@ -51,48 +44,32 @@
             Href: Url.Page("/Repos/File", "Download", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
     }
 
-    fileActions.Add(new RepositoryObjectActionModel(
-        "History",
-        Href: Url.Page("/Repos/History", null, new { repoName = Model.RepoName, path = Model.Path, rev = Model.ViewRevision })));
-
     if (Model.CanCopyContent)
     {
-        fileActions.Add(new RepositoryObjectActionModel("Copy content", CopyFrom: "#copySrc", CopyMessageTarget: "#copyMsg"));
+        moreActions.Add(new RepositoryObjectActionModel("Copy content", CopyFrom: "#copySrc", CopyMessageTarget: "#copyMsg"));
     }
 
     if (!string.IsNullOrWhiteSpace(Model.CheckoutUrl))
     {
-        fileActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: Model.CheckoutUrl, CopyMessageTarget: "#copyMsg"));
+        moreActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: Model.CheckoutUrl, CopyMessageTarget: "#copyMsg"));
+    }
+    if (Model.CanEdit)
+    {
+        moreActions.Add(new RepositoryObjectActionModel(
+            "Delete",
+            ButtonClass: "btn-outline-danger",
+            FormAction: Url.Page("/Repos/File", "Delete", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path) }),
+            Confirm: "Delete this file from SVN? This will create a new revision.",
+            RequiresCommitMessage: true,
+            HiddenFields: new Dictionary<string, string?> { ["path"] = Model.Path }));
+    }
+    if (moreActions.Count > 0)
+    {
+        fileActions.Add(new RepositoryObjectActionModel("…", Items: moreActions, AccessibleLabel: "More file actions"));
     }
 }
 
-<div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-    @if (isAltiumWorkspace)
-    {
-        <div class="altium-location d-flex align-items-center flex-wrap gap-2">
-            @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", breadcrumb)
-            <span class="altium-revision" aria-label="Revision @Model.Revision">r@(Model.Revision)</span>
-        </div>
-    }
-    else
-    {
-        <h1 class="mb-0">@Model.RepoName</h1>
-    }
-    <div class="d-flex align-items-center gap-2">
-        <a class="btn btn-sm btn-outline-secondary"
-           asp-page="/Repos/ExternalReferences"
-           asp-route-repoName="@Model.RepoName">External references</a>
-        @if (Model.CanOpenSettings)
-        {
-            <a class="btn btn-sm btn-outline-secondary" asp-page="/Repos/Settings" asp-route-repoName="@Model.RepoName">Settings</a>
-        }
-    </div>
-</div>
-@if (!isAltiumWorkspace)
-{
-    <div class="text-muted">r@(Model.Revision)</div>
-    @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", breadcrumb)
-}
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision, Model.Revision, Model.CanOpenSettings))
 
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
@@ -114,12 +91,13 @@ else
         <div class="repo-object-main @(isAltiumWorkspace ? "altium-workspace" : null)">
             @await Html.PartialAsync("Shared/_RepositoryObjectCard", new RepositoryObjectCardModel(
                 new FilePreviewTitleModel(Model.Path, Model.FileSizeLabel, lineCount)
-                    .ToRepositoryObjectTitle(isPageHeading: Model.IsAltiumPreview && !Model.IsAltiumProjectDocument),
+                    .ToRepositoryObjectTitle(isPageHeading: !Model.IsAltiumProjectDocument),
                 fileActions,
                 "Shared/_RepositoryFilePreviewBody",
                 Model,
                 WrapBodyInCardBody: true,
-                CopyMessageElementId: "copyMsg"))
+                CopyMessageElementId: "copyMsg",
+                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, false, Model.ViewRevision)))
             @await Html.PartialAsync("Shared/_RepositoryDeleteModal")
 
             @if (Model.IsTruncated)

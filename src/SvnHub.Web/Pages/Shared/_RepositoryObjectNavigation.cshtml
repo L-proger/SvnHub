@@ -1,0 +1,18 @@
+@model RepositoryObjectNavigation
+@{
+    var page = ViewContext.RouteData.Values["page"]?.ToString();
+    var contentPage = Model.IsDirectory ? "/Repos/Tree" : "/Repos/File";
+    var inHistory = page == "/Repos/History";
+    var inChanges = page == "/Repos/Diff";
+    var document = AltiumPreviewFileClassifier.IsProjectPath(Model.Path) ? Context.Request.Query["document"].ToString() : null;
+}
+<nav class="repo-view-nav" aria-label="Object views">
+    <a asp-page="@contentPage" asp-route-repoName="@Model.RepositoryName" asp-route-path="@RepositoryPath.ToRouteValue(Model.Path)"
+       asp-route-rev="@Model.Revision" asp-route-document="@document" aria-current="@(page == contentPage ? "page" : null)">@(Model.IsDirectory ? "Files" : "Preview")</a>
+    <a asp-page="/Repos/History" asp-route-repoName="@Model.RepositoryName" asp-route-path="@Model.Path" asp-route-rev="@Model.Revision"
+       asp-route-document="@document" aria-current="@(inHistory ? "page" : null)">History</a>
+    @if (inChanges)
+    {
+        <span aria-current="page">Changes</span>
+    }
+</nav>

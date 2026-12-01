@@ -2,59 +2,79 @@
 @inject SvnHub.Web.Support.MaterialFileIconService FileIcons
 @{
     var parts = Model.Path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    var isRoot = parts.Length == 0;
+    var isRoot = parts.Length == 0 && Model.Section is null;
     var repositoryIcon = FileIcons.GetRepositoryIconHref();
+    var currentPage = ViewContext.RouteData.Values["page"] as string;
 }
 
-<nav class="repo-breadcrumb mt-2" aria-label="breadcrumb">
-    <ol class="breadcrumb mb-0">
-        <li class="breadcrumb-item repo-breadcrumb-root @(isRoot ? "active" : null)" aria-current="@(isRoot ? "page" : null)">
-            @if (repositoryIcon is not null)
-            {
-                <img src="@Url.Content(repositoryIcon)" width="18" height="18" alt="" />
-            }
-            @if (isRoot)
-            {
-                <span class="repo-breadcrumb-segment" title="@Model.RepositoryName">@Model.RepositoryName</span>
-            }
-            else
-            {
-                <a class="repo-breadcrumb-segment" title="@Model.RepositoryName"
-                   asp-page="/Repos/Tree"
-                   asp-route-repoName="@Model.RepositoryName"
-                   asp-route-path=""
-                   asp-route-rev="@Model.Revision">
-                    @Model.RepositoryName
-                </a>
-            }
-        </li>
-
-        @{
-            var current = "";
-            for (var i = 0; i < parts.Length; i++)
-            {
-                current += "/" + parts[i];
-                var isLast = i == parts.Length - 1;
-
-                if (isLast)
+<div class="repo-location">
+    <nav class="repo-breadcrumb" aria-label="Repository path">
+        <ol class="breadcrumb mb-0">
+            <li class="breadcrumb-item repo-breadcrumb-root @(isRoot ? "active" : null)" aria-current="@(isRoot ? "page" : null)">
+                @if (repositoryIcon is not null)
                 {
-                    <li class="breadcrumb-item active" aria-current="page">
-                        <span class="repo-breadcrumb-segment">@parts[i]</span>
-                    </li>
+                    <img src="@Url.Content(repositoryIcon)" width="18" height="18" alt="" />
+                }
+                @if (isRoot)
+                {
+                    <span class="repo-breadcrumb-segment" title="@Model.RepositoryName">@Model.RepositoryName</span>
                 }
                 else
                 {
-                    <li class="breadcrumb-item">
-                        <a class="repo-breadcrumb-segment"
-                           asp-page="/Repos/Tree"
-                           asp-route-repoName="@Model.RepositoryName"
-                           asp-route-path="@RepositoryPath.ToRouteValue(current)"
-                           asp-route-rev="@Model.Revision">
-                            @parts[i]
-                        </a>
-                    </li>
+                    <a class="repo-breadcrumb-segment" title="@Model.RepositoryName"
+                       asp-page="/Repos/Tree"
+                       asp-route-repoName="@Model.RepositoryName"
+                       asp-route-path=""
+                       asp-route-rev="@Model.Revision">
+                        @Model.RepositoryName
+                    </a>
+                }
+            </li>
+
+            @{
+                var current = "";
+                for (var i = 0; i < parts.Length; i++)
+                {
+                    current += "/" + parts[i];
+                    var isLast = i == parts.Length - 1;
+
+                    if (isLast)
+                    {
+                        <li class="breadcrumb-item active" aria-current="page">
+                            <span class="repo-breadcrumb-segment">@parts[i]</span>
+                        </li>
+                    }
+                    else
+                    {
+                        <li class="breadcrumb-item">
+                            <a class="repo-breadcrumb-segment"
+                               asp-page="/Repos/Tree"
+                               asp-route-repoName="@Model.RepositoryName"
+                               asp-route-path="@RepositoryPath.ToRouteValue(current)"
+                               asp-route-rev="@Model.Revision">
+                                @parts[i]
+                            </a>
+                        </li>
+                    }
                 }
             }
+            @if (Model.Section is not null)
+            {
+                <li class="breadcrumb-item active" aria-current="page">@Model.Section</li>
+            }
+        </ol>
+    </nav>
+    @if (Model.DisplayRevision is > 0)
+    {
+        <span class="repo-revision" aria-label="Revision @Model.DisplayRevision">r@(Model.DisplayRevision)</span>
+    }
+    <nav class="d-flex flex-wrap gap-3 ms-sm-auto small" aria-label="Repository navigation">
+        <a asp-page="/Repos/ExternalReferences" asp-route-repoName="@Model.RepositoryName"
+           aria-current="@(currentPage == "/Repos/ExternalReferences" ? "page" : null)">External references</a>
+        @if (Model.CanOpenSettings)
+        {
+            <a asp-page="/Repos/Settings" asp-route-repoName="@Model.RepositoryName"
+               aria-current="@(currentPage == "/Repos/Settings" ? "page" : null)">Repository settings</a>
         }
-    </ol>
-</nav>
+    </nav>
+</div>

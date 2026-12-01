@@ -14,9 +14,9 @@
         {
             <span class="altium-fullscreen-title h5 mb-0 text-break">@System.IO.Path.GetFileName(Model.AltiumDocumentPath)</span>
         }
-        <div class="d-flex align-items-center gap-2 flex-wrap ms-auto">
-            @if (Model.IsAltiumPcbDocument)
-            {
+        @if (Model.IsAltiumPcbDocument)
+        {
+            <div class="d-flex gap-2 flex-wrap">
                 <div class="btn-group btn-group-sm" role="group" aria-label="Board view">
                     <button type="button" class="btn btn-outline-secondary" data-altium-mode="2d" aria-pressed="false">2D</button>
                     <button type="button" class="btn btn-outline-secondary active" data-altium-mode="3d" aria-pressed="true">3D</button>
@@ -33,9 +33,11 @@
                             aria-pressed="false"
                             data-altium-url="@altiumBottomUrl">Bottom</button>
                 </div>
-            }
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-reset>Reset view</button>
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-expand hidden>Expand view</button>
+            </div>
+        }
+        <div class="d-flex gap-1 ms-auto">
+            <button type="button" class="btn btn-sm repo-view-tool" data-altium-reset>Reset view</button>
+            <button type="button" class="btn btn-sm repo-view-tool" data-altium-expand hidden>Expand view</button>
         </div>
     </div>
     <iframe class="altium-preview-frame"

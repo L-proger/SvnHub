@@ -1,8 +1,12 @@
 @model SvnHub.Web.Support.RepositoryObjectCardModel
 
 <div class="card file-viewer">
-    <div class="card-header d-flex align-items-center justify-content-between gap-2 flex-wrap">
+    <div class="card-header d-flex align-items-center justify-content-between gap-2 column-gap-md-4 flex-wrap">
         @await Html.PartialAsync("Shared/_RepositoryObjectTitle", Model.Title)
+        @if (Model.Navigation is not null)
+        {
+            @await Html.PartialAsync("Shared/_RepositoryObjectNavigation", Model.Navigation)
+        }
         <div class="d-flex align-items-center justify-content-end flex-wrap gap-2 ms-auto">
             @if (!string.IsNullOrWhiteSpace(Model.CopyMessageElementId))
             {

@@ -1,0 +1,7 @@
+@{
+    var graph = ViewContext.RouteData.Values["page"]?.ToString() == "/Repos/Graph";
+}
+<nav class="repo-view-nav" aria-label="Catalog views">
+    <a asp-page="/Repos/Index" aria-current="@(!graph ? "page" : null)">List</a>
+    <a asp-page="/Repos/Graph" aria-current="@(graph ? "page" : null)">Graph</a>
+</nav>

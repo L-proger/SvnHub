@@ -12,16 +12,19 @@ namespace SvnHub.Web.Pages.Repos;
 public sealed class DiffModel : PageModel
 {
     private readonly RepositoryService _repos;
+    private readonly RepositoryManagementService _management;
     private readonly AccessService _access;
     private readonly ISvnLookClient _svnlook;
 
-    public DiffModel(RepositoryService repos, AccessService access, ISvnLookClient svnlook)
+    public DiffModel(RepositoryService repos, AccessService access, ISvnLookClient svnlook, RepositoryManagementService management)
     {
         _repos = repos;
+        _management = management;
         _access = access;
         _svnlook = svnlook;
     }
 
+    public bool CanOpenSettings { get; private set; }
     public string RepoName { get; private set; } = "";
     public string Path { get; private set; } = "/";
     public long HeadRevision { get; private set; }
@@ -67,10 +70,11 @@ public sealed class DiffModel : PageModel
             return BadRequest("Revision is required.");
         }
 
+        CanOpenSettings = _management.CanAdminRepository(userId.Value, repo.Id);
         try
         {
             HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
-            IsDirectory = await DetectIsDirectoryAsync(repo.LocalPath, Path, HeadRevision, cancellationToken);
+            IsDirectory = await DetectIsDirectoryAsync(repo.LocalPath, Path, Revision, cancellationToken);
 
             var dt = await _svnlook.GetRevisionDateAsync(repo.LocalPath, Revision, cancellationToken);
             var log = await _svnlook.GetRevisionLogAsync(repo.LocalPath, Revision, cancellationToken);

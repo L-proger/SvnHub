@@ -16,17 +16,7 @@
     var checkoutUrl = Model.GetCheckoutUrl(Model.Path);
     var tortoiseCheckoutUrl = TortoiseSvnCommandUrl.BuildCheckoutUrl(checkoutUrl);
     var treeActions = new List<RepositoryObjectActionModel>();
-    if (Model.CanWriteActions && Model.Path != "/")
-    {
-        treeActions.Add(new RepositoryObjectActionModel(
-            "Delete",
-            ButtonClass: "btn-outline-danger",
-            FormAction: Url.Page("/Repos/Tree", "DeleteEntry", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.ParentPath) }),
-            Confirm: "Delete this folder from SVN? This will create a new revision.",
-            RequiresCommitMessage: true,
-            HiddenFields: new Dictionary<string, string?> { ["targetPath"] = Model.Path }));
-    }
-
+    var moreActions = new List<RepositoryObjectActionModel>();
     if (Model.CanWriteActions)
     {
         treeActions.Add(new RepositoryObjectActionModel(
@@ -47,15 +37,12 @@
 
     if (Model.CanWriteActions && Model.Path != "/")
     {
-        treeActions.Add(new RepositoryObjectActionModel(
+        moreActions.Add(new RepositoryObjectActionModel(
             "Edit",
             Href: Url.Page("/Repos/Edit", null, new { repoName = Model.RepoName, path = Model.Path })));
     }
 
-    treeActions.Add(new RepositoryObjectActionModel(
-        "History",
-        Href: Url.Page("/Repos/History", null, new { repoName = Model.RepoName, path = Model.Path == "/" ? null : Model.Path, rev = Model.ViewRevision })));
-    treeActions.Add(new RepositoryObjectActionModel(
+    moreActions.Add(new RepositoryObjectActionModel(
         "Download ZIP",
         Href: Url.Page("/Repos/Tree", "Zip", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
 
@@ -66,8 +53,21 @@
 
     if (!string.IsNullOrWhiteSpace(checkoutUrl))
     {
-        treeActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: checkoutUrl, CopyMessageTarget: "#treeCopyMsg"));
+        moreActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: checkoutUrl, CopyMessageTarget: "#treeCopyMsg"));
     }
+
+    if (Model.CanWriteActions && Model.Path != "/")
+    {
+        moreActions.Add(new RepositoryObjectActionModel(
+            "Delete",
+            ButtonClass: "btn-outline-danger",
+            FormAction: Url.Page("/Repos/Tree", "DeleteEntry", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.ParentPath) }),
+            Confirm: "Delete this folder from SVN? This will create a new revision.",
+            RequiresCommitMessage: true,
+            HiddenFields: new Dictionary<string, string?> { ["targetPath"] = Model.Path }));
+    }
+
+    treeActions.Add(new RepositoryObjectActionModel("…", Items: moreActions, AccessibleLabel: "More folder actions"));
 
     var readmeActions = new List<RepositoryObjectActionModel>();
     if (Model.CanEditReadme)
@@ -82,21 +82,7 @@
         Href: Url.Page("/Repos/File", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.ReadmePath), rev = Model.ViewRevision })));
 }
 
-<div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-    <h1 class="mb-0">@Model.RepoName</h1>
-    <div class="d-flex align-items-center gap-2">
-        <a class="btn btn-sm btn-outline-secondary"
-           asp-page="/Repos/ExternalReferences"
-           asp-route-repoName="@Model.RepoName">External references</a>
-        @if (Model.CanOpenSettings)
-        {
-            <a class="btn btn-sm btn-outline-secondary" asp-page="/Repos/Settings" asp-route-repoName="@Model.RepoName">Settings</a>
-        }
-    </div>
-</div>
-<div class="text-muted">r@(Model.Revision)</div>
-
-@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new SvnHub.Web.Support.RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision))
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision, Model.Revision, Model.CanOpenSettings))
 
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
@@ -130,12 +116,13 @@ else
     <div class="repo-object-layout mt-3 @(Model.Labels.Count > 0 || Model.IncomingReferenceCount > 0 ? "has-context" : "")">
         <div class="repo-object-main">
             @await Html.PartialAsync("Shared/_RepositoryObjectCard", new RepositoryObjectCardModel(
-                new RepositoryObjectTitleModel(Model.Path, IsDirectory: true, treeTitleMetadata),
+                new RepositoryObjectTitleModel(Model.Path, IsDirectory: true, treeTitleMetadata, IsPageHeading: true),
                 treeActions,
                 "Shared/_RepositoryTreeCardBody",
                 Model,
                 WrapBodyInCardBody: false,
-                CopyMessageElementId: "treeCopyMsg"))
+                CopyMessageElementId: "treeCopyMsg",
+                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, true, Model.ViewRevision)))
 
             @await Html.PartialAsync("Shared/_RepositoryUploadModal", Model)
             @await Html.PartialAsync("Shared/_RepositoryDeleteModal")

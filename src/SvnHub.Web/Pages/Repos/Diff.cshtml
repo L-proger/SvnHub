@@ -2,16 +2,9 @@
 @model SvnHub.Web.Pages.Repos.DiffModel
 @{
     ViewData["Title"] = $"{Model.RepoName} - Diff r{Model.Revision} {Model.Path}";
-    var browsePath = Model.Path == "/" ? null : Model.Path;
-    var openPage = Model.IsDirectory ? "/Repos/Tree" : "/Repos/File";
 }
 
-<div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-    <h1 class="mb-0">@Model.RepoName</h1>
-</div>
-<div class="text-muted">r@(Model.HeadRevision)</div>
-
-@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new SvnHub.Web.Support.RepositoryBreadcrumbModel(Model.RepoName, Model.Path))
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.Revision, Model.Revision, Model.CanOpenSettings))
 
 @if (!string.IsNullOrWhiteSpace(Model.Error))
 {
@@ -20,8 +13,8 @@
 else
 {
     <div class="card file-viewer mt-3">
-        <div class="card-header d-flex align-items-center justify-content-between gap-2 flex-wrap">
-            <div class="text-muted small">
+        <div class="card-header d-flex align-items-center gap-2 column-gap-md-4 flex-wrap">
+            <h1 class="repo-file-title small text-muted">
                 Diff <span class="mx-1">|</span> r@(Model.Revision)
                 @if (!string.IsNullOrWhiteSpace(Model.Author))
                 {
@@ -31,22 +24,8 @@ else
                 {
                     <span class="mx-1">|</span>@Model.Age
                 }
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <a class="btn btn-sm btn-outline-secondary"
-                   asp-page="/Repos/History"
-                   asp-route-repoName="@Model.RepoName"
-                   asp-route-path="@browsePath">
-                    History
-                </a>
-                <a class="btn btn-sm btn-outline-secondary"
-                   asp-page="@openPage"
-                   asp-route-repoName="@Model.RepoName"
-                   asp-route-path="@browsePath"
-                   asp-route-rev="@Model.Revision">
-                    Open
-                </a>
-            </div>
+            </h1>
+            @await Html.PartialAsync("Shared/_RepositoryObjectNavigation", new RepositoryObjectNavigation(Model.RepoName, Model.Path, Model.IsDirectory, Model.Revision))
         </div>
         <div class="card-body">
             @if (!string.IsNullOrWhiteSpace(Model.Message))

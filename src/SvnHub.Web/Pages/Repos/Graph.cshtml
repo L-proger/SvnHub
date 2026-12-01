@@ -13,14 +13,16 @@
 <div class="repository-graph-page" data-repository-graph>
     <div class="d-flex align-items-start justify-content-between flex-wrap gap-2 mb-3">
         <div>
-            <h1 class="mb-1">Repository graph</h1>
+            <div class="d-flex align-items-center gap-3 flex-wrap mb-1">
+                <h1 class="mb-0">Repositories</h1>
+                @await Html.PartialAsync("Shared/_RepositoryCatalogNavigation")
+            </div>
             <div class="text-body-secondary">
                 @Model.ConnectedRepositoryCount connected of @Model.RepositoryCount visible repositories
                 <span aria-hidden="true">&middot;</span>
                 @Model.ReferenceCount external references
             </div>
         </div>
-        <a class="btn btn-sm btn-outline-secondary" asp-page="/Repos/Index">Back to repositories</a>
     </div>
 
     <div class="repository-graph-toolbar">

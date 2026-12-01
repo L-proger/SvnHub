@@ -1,90 +1,62 @@
-@model IReadOnlyList<SvnHub.Web.Support.RepositoryObjectActionModel>
-
+@model IReadOnlyList<RepositoryObjectActionModel>
+@{
+    async Task RenderCommandAsync(RepositoryObjectActionModel action, bool inMenu)
+    {
+        var css = inMenu ? "dropdown-item" : $"btn btn-sm {action.ButtonClass}";
+        if (action.IsForm)
+        {
+            <form method="post" action="@action.FormAction" class="@(inMenu ? null : "d-inline")"
+                  data-delete-requires-message="@(action.RequiresCommitMessage ? "true" : null)">
+                @Html.AntiForgeryToken()
+                @foreach (var field in action.HiddenFields ?? new Dictionary<string, string?>())
+                {
+                    <input type="hidden" name="@field.Key" value="@field.Value" />
+                }
+                <button type="submit" class="@css @(inMenu && action.ButtonClass == "btn-outline-danger" ? "text-danger" : null)"
+                        onclick="@(!action.RequiresCommitMessage && !string.IsNullOrWhiteSpace(action.Confirm) ? $"return confirm('{action.Confirm}');" : null)">@action.Text</button>
+            </form>
+        }
+        else if (action.IsCopy || action.IsUploadOpenButton)
+        {
+            <button type="button" class="@css" data-copy-text="@action.CopyText" data-copy-from="@action.CopyFrom"
+                    data-copy-msg="@action.CopyMessageTarget" data-upload-open="@action.UploadOpenTarget">@action.Text</button>
+        }
+        else
+        {
+            <a class="@css" href="@action.Href" target="@(action.OpenInNewTab ? "_blank" : null)"
+               rel="@(action.OpenInNewTab ? "noopener" : null)">
+                @action.Text
+                @if (action.OpenInNewTab)
+                {
+                    <span aria-hidden="true">↗</span><span class="visually-hidden"> (opens in a new tab)</span>
+                }
+            </a>
+        }
+    }
+}
 @foreach (var action in Model)
 {
-    if (action.IsDropdown)
+    if (!action.IsDropdown)
     {
-        <div class="dropdown">
-            <button class="btn btn-sm @action.ButtonClass dropdown-toggle"
-                    type="button"
-                    data-bs-toggle="dropdown"
-                    aria-expanded="false">
-                @action.Text
-            </button>
-            <ul class="dropdown-menu dropdown-menu-end">
-                @foreach (var item in action.Items!)
-                {
-                    if (item.Text == "-")
-                    {
-                        <li><hr class="dropdown-divider" /></li>
-                    }
-                    else if (item.IsCopy)
-                    {
-                        <li>
-                            <button type="button"
-                                    class="dropdown-item"
-                                    data-copy-text="@item.CopyText"
-                                    data-copy-from="@item.CopyFrom"
-                                    data-copy-msg="@item.CopyMessageTarget">
-                                @item.Text
-                            </button>
-                        </li>
-                    }
-                    else if (item.IsUploadOpenButton)
-                    {
-                        <li>
-                            <button type="button"
-                                    class="dropdown-item"
-                                    data-upload-open="@item.UploadOpenTarget">
-                                @item.Text
-                            </button>
-                        </li>
-                    }
-                    else
-                    {
-                        <li>
-                            <a class="dropdown-item" href="@item.Href">@item.Text</a>
-                        </li>
-                    }
-                }
-            </ul>
-        </div>
+        await RenderCommandAsync(action, false);
+        continue;
     }
-    else if (action.IsForm)
-    {
-        <form method="post"
-              action="@action.FormAction"
-              class="d-inline"
-              data-delete-requires-message="@(action.RequiresCommitMessage ? "true" : null)">
-            @Html.AntiForgeryToken()
-            @foreach (var field in action.HiddenFields ?? new Dictionary<string, string?>())
+    <div class="dropdown">
+        <button class="btn btn-sm @action.ButtonClass @(action.AccessibleLabel is null ? "dropdown-toggle" : null)"
+                type="button" data-bs-toggle="dropdown" aria-expanded="false"
+                aria-label="@action.AccessibleLabel" title="@action.AccessibleLabel">@action.Text</button>
+        <ul class="dropdown-menu dropdown-menu-end">
+            @foreach (var item in action.Items!)
             {
-                <input type="hidden" name="@field.Key" value="@field.Value" />
+                if (item.Text == "-")
+                {
+                    <li><hr class="dropdown-divider" /></li>
+                }
+                else
+                {
+                    <li>@{ await RenderCommandAsync(item, true); }</li>
+                }
             }
-            <button type="submit"
-                    class="btn btn-sm @action.ButtonClass"
-                    onclick="@(!action.RequiresCommitMessage && !string.IsNullOrWhiteSpace(action.Confirm) ? $"return confirm('{action.Confirm}');" : null)">
-                @action.Text
-            </button>
-        </form>
-    }
-    else if (action.IsCopy)
-    {
-        <button type="button"
-                class="btn btn-sm @action.ButtonClass"
-                data-copy-text="@action.CopyText"
-                data-copy-from="@action.CopyFrom"
-                data-copy-msg="@action.CopyMessageTarget">
-            @action.Text
-        </button>
-    }
-    else
-    {
-        <a class="btn btn-sm @action.ButtonClass"
-           href="@action.Href"
-           target="@(action.OpenInNewTab ? "_blank" : null)"
-           rel="@(action.OpenInNewTab ? "noopener" : null)">
-            @action.Text
-        </a>
-    }
+        </ul>
+    </div>
 }

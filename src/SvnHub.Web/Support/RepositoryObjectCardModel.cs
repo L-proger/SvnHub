@@ -6,4 +6,5 @@ public sealed record RepositoryObjectCardModel(
     string BodyPartialName,
     object BodyModel,
     bool WrapBodyInCardBody = true,
-    string? CopyMessageElementId = null);
+    string? CopyMessageElementId = null,
+    RepositoryObjectNavigation? Navigation = null);

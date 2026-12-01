@@ -2,16 +2,10 @@
 @model SvnHub.Web.Pages.Repos.HistoryModel
 @{
     ViewData["Title"] = $"{Model.RepoName} - History {Model.Path}";
-    var openPath = Model.Path == "/" ? null : Model.Path;
     var openPage = Model.IsDirectory ? "/Repos/Tree" : "/Repos/File";
 }
 
-<div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-    <h1 class="mb-0">@Model.RepoName</h1>
-</div>
-<div class="text-muted">r@(Model.Revision)</div>
-
-@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new SvnHub.Web.Support.RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision))
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision, Model.Revision, Model.CanOpenSettings))
 
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
@@ -25,19 +19,11 @@
 else
 {
     <div class="card file-viewer mt-3">
-        <div class="card-header d-flex align-items-center justify-content-between gap-2 flex-wrap">
-            <div class="text-muted small">
+        <div class="card-header d-flex align-items-center gap-2 column-gap-md-4 flex-wrap">
+            <h1 class="repo-file-title small text-muted">
                 History <span class="mx-1">|</span> @Model.Rows.Count @(Model.Rows.Count == 1 ? "entry" : "entries")
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <a class="btn btn-sm btn-outline-secondary"
-                   asp-page="@openPage"
-                   asp-route-repoName="@Model.RepoName"
-                   asp-route-path="@openPath"
-                   asp-route-rev="@Model.ViewRevision">
-                    Back to browse
-                </a>
-            </div>
+            </h1>
+            @await Html.PartialAsync("Shared/_RepositoryObjectNavigation", new RepositoryObjectNavigation(Model.RepoName, Model.Path, Model.IsDirectory, Model.ViewRevision))
         </div>
         <div class="card-body p-0">
             @if (Model.Rows.Count == 0)
@@ -86,7 +72,7 @@ else
                                        title="View this path at this revision"
                                        asp-page="@openPage"
                                        asp-route-repoName="@Model.RepoName"
-                                       asp-route-path="@openPath"
+                                       asp-route-path="@RepositoryPath.ToRouteValue(rowPath)"
                                        asp-route-rev="@r.Revision">
                                         View
                                     </a>

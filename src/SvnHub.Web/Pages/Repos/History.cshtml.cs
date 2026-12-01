@@ -12,16 +12,19 @@ namespace SvnHub.Web.Pages.Repos;
 public sealed class HistoryModel : PageModel
 {
     private readonly RepositoryService _repos;
+    private readonly RepositoryManagementService _management;
     private readonly AccessService _access;
     private readonly ISvnLookClient _svnlook;
 
-    public HistoryModel(RepositoryService repos, AccessService access, ISvnLookClient svnlook)
+    public HistoryModel(RepositoryService repos, AccessService access, ISvnLookClient svnlook, RepositoryManagementService management)
     {
         _repos = repos;
+        _management = management;
         _access = access;
         _svnlook = svnlook;
     }
 
+    public bool CanOpenSettings { get; private set; }
     public string RepoName { get; private set; } = "";
     public string Path { get; private set; } = "/";
     public string ParentPath { get; private set; } = "/";
@@ -59,6 +62,7 @@ public sealed class HistoryModel : PageModel
             return Forbid();
         }
 
+        CanOpenSettings = _management.CanAdminRepository(userId.Value, repo.Id);
         try
         {
             HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);

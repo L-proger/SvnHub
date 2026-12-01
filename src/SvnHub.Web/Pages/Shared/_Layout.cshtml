@@ -9,6 +9,9 @@
     var currentThemeName = UserThemeAccessor.ToBootstrapTheme(currentTheme);
     var currentUrl = $"{Context.Request.PathBase}{Context.Request.Path}{Context.Request.QueryString}";
     var fullWidth = ViewData["FullWidth"] is true;
+    var pagePath = ViewContext.RouteData.Values["page"]?.ToString() ?? "";
+    var inRepositories = pagePath.StartsWith("/Repos/", StringComparison.OrdinalIgnoreCase);
+    var inAdministration = pagePath.StartsWith("/Admin/", StringComparison.OrdinalIgnoreCase);
 }
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="@currentThemeName">
@@ -52,7 +55,7 @@
 </head>
 <body>
 <header>
-    <nav class="navbar navbar-expand-sm navbar-toggleable-sm bg-body-tertiary border-bottom mb-3">
+    <nav class="navbar navbar-expand-md bg-body-tertiary border-bottom mb-3">
         <div class="container">
             @{
                 var isAuthenticated = User?.Identity?.IsAuthenticated ?? false;
@@ -67,34 +70,36 @@
                     <span class="navbar-organization">@organizationName</span>
                 }
             </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target=".navbar-collapse"
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
                     aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
-            <div class="navbar-collapse collapse d-sm-inline-flex justify-content-between">
+            <div id="navbarSupportedContent" class="navbar-collapse collapse justify-content-between">
                 <ul class="navbar-nav flex-grow-1">
                     @if (User?.Identity?.IsAuthenticated ?? false)
                     {
                         <li class="nav-item">
-                            <a class="nav-link" asp-area="" asp-page="/Repos/Index">Repos</a>
+                            <a class="nav-link @(inRepositories ? "active" : null)" aria-current="@(inRepositories ? "location" : null)" asp-area="" asp-page="/Repos/Index">Repositories</a>
                         </li>
                     }
-                    @if (User?.IsInRole("admin.users") ?? false)
+                    @if (User is not null && (User.IsInRole("admin.users") || User.IsInRole("owner") || User.IsInRole("admin.system")))
                     {
-                        <li class="nav-item">
-                            <a class="nav-link" asp-area="" asp-page="/Admin/Users">Users</a>
-                        </li>
-                    }
-                    @if (User?.IsInRole("admin.system") ?? false)
-                    {
-                        <li class="nav-item">
-                            <a class="nav-link" asp-area="" asp-page="/Admin/Settings">Settings</a>
-                        </li>
-                    }
-                    @if (User?.IsInRole("owner") ?? false)
-                    {
-                        <li class="nav-item">
-                            <a class="nav-link" asp-area="" asp-page="/Admin/Groups">Groups</a>
+                        <li class="nav-item dropdown">
+                            <button type="button" class="nav-link dropdown-toggle @(inAdministration ? "active" : null)" data-bs-toggle="dropdown" aria-expanded="false">Administration</button>
+                            <ul class="dropdown-menu">
+                                @if (User.IsInRole("admin.users"))
+                                {
+                                    <li><a class="dropdown-item" asp-page="/Admin/Users">Users</a></li>
+                                }
+                                @if (User.IsInRole("owner"))
+                                {
+                                    <li><a class="dropdown-item" asp-page="/Admin/Groups">Groups</a></li>
+                                }
+                                @if (User.IsInRole("admin.system"))
+                                {
+                                    <li><a class="dropdown-item" asp-page="/Admin/Settings">Server settings</a></li>
+                                }
+                            </ul>
                         </li>
                     }
                 </ul>

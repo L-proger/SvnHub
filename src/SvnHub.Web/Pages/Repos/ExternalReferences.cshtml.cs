@@ -14,18 +14,22 @@ public sealed class ExternalReferencesModel : PageModel
 {
     private readonly RepositoryService _repositories;
     private readonly RepositoryExternalReferenceService _references;
+    private readonly RepositoryManagementService _management;
     private readonly AccessService _access;
 
     public ExternalReferencesModel(
         RepositoryService repositories,
         RepositoryExternalReferenceService references,
-        AccessService access)
+        AccessService access,
+        RepositoryManagementService management)
     {
         _repositories = repositories;
         _references = references;
+        _management = management;
         _access = access;
     }
 
+    public bool CanOpenSettings { get; private set; }
     public string RepoName { get; private set; } = "";
     public string Query { get; private set; } = "";
     public string TargetBranch { get; private set; } = "";
@@ -81,6 +85,7 @@ public sealed class ExternalReferencesModel : PageModel
             return Forbid();
         }
 
+        CanOpenSettings = _management.CanAdminRepository(userId.Value, repository.Id);
         RepoName = repository.Name;
         Query = (q ?? "").Trim();
         TargetBranch = (targetBranch ?? "").Trim();

@@ -250,11 +250,6 @@
   font-size: 0.875rem;
 }
 
-.altium-location .repo-breadcrumb {
-  margin-top: 0 !important;
-}
-
-.altium-revision,
 .altium-documents-heading span {
   padding: .1rem .45rem;
   border-radius: .35rem;
@@ -262,11 +257,6 @@
   color: var(--bs-secondary-color);
   font-size: .78rem;
   font-variant-numeric: tabular-nums;
-}
-
-.altium-revision {
-  border: 1px solid var(--bs-border-color);
-  font-family: var(--bs-font-monospace);
 }
 
 .altium-workspace .card-body {
