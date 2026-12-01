@@ -3,6 +3,35 @@ import { geometry, onPick, pick } from './altium-probe-geometry.js';
 const ns = 'http://www.w3.org/2000/svg';
 const primary = '#ff8c14', related = '#00a3c4';
 
+function drawSymbolSections(group, sections) {
+    const doc = group.ownerDocument;
+    const body = doc.createElementNS(ns, 'path');
+    body.setAttribute('d', sections.map(({ shape }) => geometry(shape)).join(' '));
+    body.setAttribute('fill', primary);
+    body.setAttribute('fill-opacity', '.15');
+    group.append(body);
+
+    // Stroke all section edges, then mask away those inside any section.
+    // The compound fill covers overlaps once and keeps separate sections separate.
+    const outline = doc.createElementNS(ns, 'path');
+    outline.setAttribute('d', body.getAttribute('d'));
+    outline.setAttribute('stroke-width', '2.5');
+    outline.setAttribute('stroke', primary);
+    outline.setAttribute('fill', 'none');
+    if (sections.length > 1) {
+        const mask = doc.createElementNS(ns, 'mask');
+        mask.id = 'altium-selection-perimeter';
+        const perimeter = outline.cloneNode();
+        perimeter.setAttribute('stroke', 'white');
+        perimeter.setAttribute('fill', 'black');
+        perimeter.setAttribute('paint-order', 'stroke fill');
+        mask.append(perimeter);
+        group.append(mask);
+        outline.setAttribute('mask', 'url(#' + mask.id + ')');
+    }
+    group.append(outline);
+}
+
 async function openInspector(root) {
     const find = selector => root.querySelector(selector);
     const [schFrame, pcbFrame] = root.querySelectorAll('iframe');
@@ -68,7 +97,7 @@ async function openInspector(root) {
         if (!selected || !s.points.length) return null;
         if (s === selected.shape) return primary;
         if (selected.shape.kind === 'component')
-            return s.component === selected.component && ['component','pin','pad'].includes(s.kind) ? primary : null;
+            return s.component === selected.component && (s.kind === 'component' || (board && s.kind === 'pad')) ? primary : null;
         if (s.kind === 'pin' && s.pads?.some(id => selected.padIds.has(id))) return primary;
         if (board && s.kind === 'pad' && selected.padIds.has(boardIndices.get(s))) return primary;
         if (s.net >= 0 && s.net === (board ? selected.pcbNet : selected.schNet)) return related;
@@ -100,15 +129,19 @@ async function openInspector(root) {
         const board = frame === pcbFrame;
         const frag = group.ownerDocument.createDocumentFragment();
         const primaryGroup = group.ownerDocument.createElementNS(ns, 'g');
-        for (const { shape, color } of items) {
-            const path = group.ownerDocument.createElementNS(ns, 'path');
-            path.setAttribute('d', geometry(shape));
-            const area = ['pad','via','component'].includes(shape.kind);
-            path.setAttribute('fill', area ? color : 'none');
-            path.setAttribute('fill-opacity', shape.kind === 'component' ? '.15' : '.7');
-            path.setAttribute('stroke', color);
-            path.setAttribute('stroke-width', board ? Math.max(.09, area ? .09 : shape.width) : 2.5);
-            (color === primary ? primaryGroup : frag).append(path);
+        if (!board && selected?.shape.kind === 'component' && items.length) {
+            drawSymbolSections(primaryGroup, items);
+        } else {
+            for (const { shape, color } of items) {
+                const path = group.ownerDocument.createElementNS(ns, 'path');
+                path.setAttribute('d', geometry(shape));
+                const area = ['pad','via','component'].includes(shape.kind);
+                path.setAttribute('fill', area ? color : 'none');
+                path.setAttribute('fill-opacity', shape.kind === 'component' ? '.15' : '.7');
+                path.setAttribute('stroke', color);
+                path.setAttribute('stroke-width', board ? Math.max(.09, area ? .09 : shape.width) : 2.5);
+                (color === primary ? primaryGroup : frag).append(path);
+            }
         }
         if (primaryGroup.childElementCount) {
             primaryGroup.dataset.primary = '';
