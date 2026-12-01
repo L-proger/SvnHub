@@ -36,13 +36,18 @@
   --bs-dropdown-link-active-color: var(--bs-emphasis-color);
 }
 
+.file-viewer {
+  --bs-card-spacer-y: .9rem;
+  --bs-card-cap-padding-x: var(--bs-card-spacer-x);
+}
+
 .file-viewer .card-header {
   background: var(--sp-surface-2);
   border-bottom-color: var(--bs-border-color);
 }
 
-.file-viewer .card-body {
-  padding: 0.9rem 1rem;
+.repo-copy-status:empty {
+  display: none;
 }
 
 .file-viewer pre {
@@ -245,25 +250,150 @@
   font-size: 0.875rem;
 }
 
-.altium-project-layout {
-  display: grid;
-  grid-template-columns: minmax(12rem, 22%) minmax(0, 1fr);
-  gap: 1rem;
+.altium-location .repo-breadcrumb {
+  margin-top: 0 !important;
 }
 
-.altium-project-layout nav {
+.altium-revision,
+.altium-documents-heading span {
+  padding: .1rem .45rem;
+  border-radius: .35rem;
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-secondary-color);
+  font-size: .78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.altium-revision {
+  border: 1px solid var(--bs-border-color);
+  font-family: var(--bs-font-monospace);
+}
+
+.altium-workspace .card-body {
+  padding-block-start: var(--bs-card-cap-padding-y);
+}
+
+.altium-preview-toolbar {
+  margin-block-end: var(--bs-card-cap-padding-y);
+}
+
+.altium-project-layout {
+  display: grid;
+  grid-template-columns: clamp(12rem, 18vw, 17rem) minmax(0, 1fr);
+  gap: clamp(1rem, 2vw, 2rem);
+}
+
+.altium-documents {
+  align-self: start;
+  border-inline-end: 1px solid var(--bs-border-color);
+  padding-inline-end: .85rem;
+}
+
+.altium-documents ul {
+  position: relative;
   max-height: 70vh;
   overflow-y: auto;
 }
 
-.altium-project-layout a[aria-current="page"] {
-  color: var(--bs-body-color);
+.altium-documents-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-weight: 600;
+  margin-bottom: .65rem;
+}
+
+.altium-document {
+  display: block;
+  padding: .5rem .75rem;
+  margin-block: .125rem;
+  border-radius: .35rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.altium-documents-toggle {
+  width: 100%;
+  border: 0;
+  padding: .45rem 0;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  gap: .5rem;
+}
+
+.altium-documents-toggle::after {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  margin-inline-start: auto;
+  margin-inline-end: .2rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.altium-documents-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+
+.altium-document small {
+  display: block;
+  color: var(--bs-secondary-color);
+}
+
+.altium-document:not([href]) {
+  color: var(--bs-secondary-color);
+}
+
+.altium-document[href]:hover {
+  background: var(--sp-row-hover);
+}
+
+.altium-document[aria-current="page"] {
+  background: rgba(var(--bs-primary-rgb), .14);
+  box-shadow: inset 3px 0 var(--bs-primary);
+  font-weight: 600;
+}
+
+.altium-document:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: -2px;
+}
+
+.altium-preview-toolbar .btn-group .btn {
+  --bs-btn-active-color: var(--bs-emphasis-color);
+  --bs-btn-active-bg: color-mix(in srgb, var(--bs-primary) 48%, var(--sp-surface));
+  --bs-btn-active-border-color: var(--bs-primary);
+}
+
+.altium-preview:not(:fullscreen) .altium-fullscreen-title {
+  display: none;
+}
+
+.altium-preview:fullscreen {
+  display: flex;
+  flex-direction: column;
+  padding: 1rem;
+  background: var(--sp-surface);
+}
+
+.altium-preview:fullscreen :is(.altium-preview-frame, .altium-preview-3d) {
+  flex: 1;
+  min-height: 0;
+  height: 0;
 }
 
 @media (max-width: 767px) {
   .altium-project-layout { grid-template-columns: minmax(0, 1fr); }
-  .altium-project-layout nav { max-height: 12rem; }
+  .altium-documents {
+    padding-inline-end: 0;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+  .altium-documents ul { max-height: 35vh; }
 }
 
 .altium-preview-3d,

@@ -7,6 +7,35 @@
     const resetButton = root.querySelector('[data-altium-reset]');
     if (!frame) return;
 
+    const documents = document.getElementById('project-documents');
+    if (documents) {
+        const revealSelection = () => {
+            const selected = documents.querySelector('[aria-current="page"]');
+            if (selected && documents.clientHeight && selected.offsetTop + selected.offsetHeight > documents.clientHeight) {
+                documents.scrollTop = selected.offsetTop - (documents.clientHeight - selected.offsetHeight) / 2;
+            }
+        };
+        revealSelection();
+        documents.addEventListener('shown.bs.collapse', revealSelection);
+    }
+
+    const expandButton = root.querySelector('[data-altium-expand]');
+    if (document.fullscreenEnabled) {
+        expandButton.hidden = false;
+        expandButton.addEventListener('click', async () => {
+            try {
+                if (document.fullscreenElement === root) await document.exitFullscreen();
+                else await root.requestFullscreen();
+            } catch {
+                // The browser may revoke fullscreen access or cancel a pending transition.
+                expandButton.focus();
+            }
+        });
+        document.addEventListener('fullscreenchange', () => {
+            expandButton.textContent = document.fullscreenElement === root ? 'Exit full screen' : 'Expand view';
+        });
+    }
+
     let svg = null;
     let baseViewBox = null;
     let viewport = { panX: 0, panY: 0, zoom: 1 };

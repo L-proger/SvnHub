@@ -4,14 +4,17 @@
     var altiumBottomUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, side = "bottom", projectPath = Model.IsAltiumProjectDocument ? Model.Path : null }, null);
     var altium3dUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, mode = "3d" }, null);
 }
-<div class="altium-preview" data-altium-preview>
-    <div class="altium-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
-        <div>
-            <div class="fw-semibold">@Model.AltiumPreviewLabel</div>
-            <div class="text-muted small">@System.IO.Path.GetFileName(Model.AltiumDocumentPath)</div>
-        </div>
-        <div class="d-flex align-items-center gap-2 flex-wrap">
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-reset>Reset view</button>
+<section class="altium-preview" aria-label="@Model.AltiumPreviewLabel" data-altium-preview>
+    <div class="altium-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap">
+        @if (Model.IsAltiumProjectDocument)
+        {
+            <h1 class="h5 mb-0 text-break">@System.IO.Path.GetFileName(Model.AltiumDocumentPath)</h1>
+        }
+        else
+        {
+            <span class="altium-fullscreen-title h5 mb-0 text-break">@System.IO.Path.GetFileName(Model.AltiumDocumentPath)</span>
+        }
+        <div class="d-flex align-items-center gap-2 flex-wrap ms-auto">
             @if (Model.IsAltiumPcbDocument)
             {
                 <div class="btn-group btn-group-sm" role="group" aria-label="Board view">
@@ -31,6 +34,8 @@
                             data-altium-url="@altiumBottomUrl">Bottom</button>
                 </div>
             }
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-reset>Reset view</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-altium-expand hidden>Expand view</button>
         </div>
     </div>
     <iframe class="altium-preview-frame"
@@ -44,4 +49,4 @@
         <div class="altium-preview-3d" data-altium-stage data-altium-url="@altium3dUrl"></div>
         <div class="small text-muted mt-1" role="status" data-altium-status hidden></div>
     }
-</div>
+</section>

@@ -13,7 +13,14 @@
         <img class="sp-icon sp-file-icon" src="@Url.Content(iconHref)" alt="" aria-hidden="true" />
     }
     <div class="text-truncate sp-min-w-0">
-        @title
+        @if (Model.IsPageHeading)
+        {
+            <h1 class="repo-file-title" title="@title">@title</h1>
+        }
+        else
+        {
+            @title
+        }
         @foreach (var item in Model.Metadata.Where(m => !string.IsNullOrWhiteSpace(m)))
         {
             <span class="mx-1">|</span>@item

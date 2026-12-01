@@ -124,27 +124,37 @@ else if (Model.IsModelPreview)
 else if (Model.IsAltiumProjectDocument)
 {
     <div class="altium-project-layout">
-        <nav aria-label="Project documents">
-            <div class="fw-semibold mb-2">Project documents (@Model.ProjectDocuments.Count)</div>
-            <ul class="list-unstyled mb-0">
+        <nav class="altium-documents" aria-label="Project documents">
+            <div class="altium-documents-heading d-none d-md-flex">Project documents <span>@Model.ProjectDocuments.Count</span></div>
+            <button class="altium-documents-heading altium-documents-toggle d-md-none" type="button"
+                    data-bs-toggle="collapse" data-bs-target="#project-documents"
+                    aria-controls="project-documents" aria-expanded="false">
+                Project documents <span>@Model.ProjectDocuments.Count</span>
+            </button>
+            <ul id="project-documents" class="collapse d-md-block list-unstyled mb-0">
                 @foreach (var file in Model.ProjectDocuments)
                 {
-                    <li class="mb-1 text-break">
-                        @if (file.CanPreview)
-                        {
-                            <a asp-page="/Repos/File" asp-route-repoName="@Model.RepoName"
-                               asp-route-path="@RepositoryPath.ToRouteValue(Model.Path)" asp-route-rev="@Model.Revision"
-                               asp-route-document="@file.DocumentPath" aria-current="@(file == Model.ActiveProjectDocument ? "page" : null)">@file.DocumentPath</a>
-                        }
-                        else if (file.RepositoryFile is not null)
-                        {
-                            <a asp-page="/Repos/File" asp-route-repoName="@Model.RepoName"
-                               asp-route-path="@RepositoryPath.ToRouteValue(file.RepositoryFile)" asp-route-rev="@Model.Revision">@file.DocumentPath</a>
-                        }
-                        else
-                        {
-                            <span class="text-muted">@file.DocumentPath · Unavailable</span>
-                        }
+                    var path = file.DocumentPath.Replace('\\', '/');
+                    var folderEnd = path.LastIndexOf('/');
+                    var href = file.RepositoryFile is null ? null : Url.Page("/Repos/File", new {
+                        repoName = Model.RepoName,
+                        path = RepositoryPath.ToRouteValue(file.CanPreview ? Model.Path : file.RepositoryFile),
+                        rev = Model.Revision,
+                        document = file.CanPreview ? file.DocumentPath : null
+                    });
+                    <li>
+                        <a class="altium-document" href="@href" title="@file.DocumentPath"
+                           aria-current="@(file == Model.ActiveProjectDocument ? "page" : null)">
+                            <span>@(path[(folderEnd + 1)..])</span>
+                            @if (folderEnd > 0)
+                            {
+                                <small>@(path[..folderEnd])</small>
+                            }
+                            @if (href is null)
+                            {
+                                <small>Unavailable</small>
+                            }
+                        </a>
                     </li>
                 }
             </ul>

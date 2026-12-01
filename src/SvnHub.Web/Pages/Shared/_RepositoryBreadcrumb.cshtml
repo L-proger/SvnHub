@@ -1,29 +1,33 @@
 @model SvnHub.Web.Support.RepositoryBreadcrumbModel
+@inject SvnHub.Web.Support.MaterialFileIconService FileIcons
 @{
     var parts = Model.Path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     var isRoot = parts.Length == 0;
+    var repositoryIcon = FileIcons.GetRepositoryIconHref();
 }
 
 <nav class="repo-breadcrumb mt-2" aria-label="breadcrumb">
     <ol class="breadcrumb mb-0">
-        @if (isRoot)
-        {
-            <li class="breadcrumb-item active" aria-current="page">
-                <span class="repo-breadcrumb-segment">@Model.RepositoryName</span>
-            </li>
-        }
-        else
-        {
-            <li class="breadcrumb-item">
-                <a class="repo-breadcrumb-segment"
+        <li class="breadcrumb-item repo-breadcrumb-root @(isRoot ? "active" : null)" aria-current="@(isRoot ? "page" : null)">
+            @if (repositoryIcon is not null)
+            {
+                <img src="@Url.Content(repositoryIcon)" width="18" height="18" alt="" />
+            }
+            @if (isRoot)
+            {
+                <span class="repo-breadcrumb-segment" title="@Model.RepositoryName">@Model.RepositoryName</span>
+            }
+            else
+            {
+                <a class="repo-breadcrumb-segment" title="@Model.RepositoryName"
                    asp-page="/Repos/Tree"
                    asp-route-repoName="@Model.RepositoryName"
                    asp-route-path=""
                    asp-route-rev="@Model.Revision">
                     @Model.RepositoryName
                 </a>
-            </li>
-        }
+            }
+        </li>
 
         @{
             var current = "";

@@ -2,6 +2,8 @@
 @model SvnHub.Web.Pages.Repos.FileModel
 @{
     ViewData["Title"] = $"{Model.RepoName} - {Model.Path}";
+    var isAltiumWorkspace = Model.IsAltiumProjectDocument || Model.IsAltiumPreview;
+    var breadcrumb = new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision);
     var lineCount = !Model.IsImage &&
         !Model.IsPdf &&
         !Model.IsGerberPreview &&
@@ -65,7 +67,17 @@
 }
 
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-    <h1 class="mb-0">@Model.RepoName</h1>
+    @if (isAltiumWorkspace)
+    {
+        <div class="altium-location d-flex align-items-center flex-wrap gap-2">
+            @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", breadcrumb)
+            <span class="altium-revision" aria-label="Revision @Model.Revision">r@(Model.Revision)</span>
+        </div>
+    }
+    else
+    {
+        <h1 class="mb-0">@Model.RepoName</h1>
+    }
     <div class="d-flex align-items-center gap-2">
         <a class="btn btn-sm btn-outline-secondary"
            asp-page="/Repos/ExternalReferences"
@@ -76,9 +88,11 @@
         }
     </div>
 </div>
-<div class="text-muted">r@(Model.Revision)</div>
-
-@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision))
+@if (!isAltiumWorkspace)
+{
+    <div class="text-muted">r@(Model.Revision)</div>
+    @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", breadcrumb)
+}
 
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
@@ -97,9 +111,10 @@
 else
 {
     <div class="repo-object-layout mt-3 @(Model.Labels.Count > 0 || Model.IncomingReferenceCount > 0 ? "has-context" : "")">
-        <div class="repo-object-main">
+        <div class="repo-object-main @(isAltiumWorkspace ? "altium-workspace" : null)">
             @await Html.PartialAsync("Shared/_RepositoryObjectCard", new RepositoryObjectCardModel(
-                new FilePreviewTitleModel(Model.Path, Model.FileSizeLabel, lineCount).ToRepositoryObjectTitle(),
+                new FilePreviewTitleModel(Model.Path, Model.FileSizeLabel, lineCount)
+                    .ToRepositoryObjectTitle(isPageHeading: Model.IsAltiumPreview && !Model.IsAltiumProjectDocument),
                 fileActions,
                 "Shared/_RepositoryFilePreviewBody",
                 Model,

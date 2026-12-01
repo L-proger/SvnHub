@@ -26,6 +26,17 @@
   max-width: 100%;
 }
 
+.repo-breadcrumb-root {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  font-weight: 700;
+}
+
+.repo-breadcrumb-root .repo-breadcrumb-segment {
+  color: var(--bs-emphasis-color);
+}
+
 .repo-breadcrumb-segment {
   display: inline-block;
   max-width: min(32rem, 70vw);
@@ -187,6 +198,13 @@
 
 .repo-updated {
   margin-top: 2px;
+}
+
+.repo-file-title {
+  display: inline;
+  margin: 0;
+  font: inherit;
+  color: inherit;
 }
 
 .repo-object-layout {

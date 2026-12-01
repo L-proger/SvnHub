@@ -5,7 +5,7 @@ public sealed record FilePreviewTitleModel(
     string? FileSizeLabel = null,
     int? LineCount = null)
 {
-    public RepositoryObjectTitleModel ToRepositoryObjectTitle()
+    public RepositoryObjectTitleModel ToRepositoryObjectTitle(bool isPageHeading = false)
     {
         var metadata = new List<string>();
         if (!string.IsNullOrWhiteSpace(FileSizeLabel))
@@ -18,6 +18,6 @@ public sealed record FilePreviewTitleModel(
             metadata.Add($"{LineCount.Value} {(LineCount.Value == 1 ? "line" : "lines")}");
         }
 
-        return new RepositoryObjectTitleModel(Path, IsDirectory: false, metadata);
+        return new RepositoryObjectTitleModel(Path, IsDirectory: false, metadata, isPageHeading);
     }
 }
