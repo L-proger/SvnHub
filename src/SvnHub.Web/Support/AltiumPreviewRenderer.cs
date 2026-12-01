@@ -10,8 +10,8 @@ namespace SvnHub.Web.Support;
 
 public sealed class AltiumPreviewRenderer
 {
-    private const int DefaultWidth = 1600;
-    private const int DefaultHeight = 1200;
+    internal const int DefaultWidth = 1600;
+    internal const int DefaultHeight = 1200;
     private readonly AltiumSvgFontEmbedder _fontEmbedder;
 
     public AltiumPreviewRenderer(AltiumSvgFontEmbedder fontEmbedder)

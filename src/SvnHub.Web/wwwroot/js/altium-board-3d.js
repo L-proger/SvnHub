@@ -86,6 +86,7 @@ function placeModel(body, meshes, thickness, materials) {
     if (body.bottom) group.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), Math.PI);
     group.position.set(...body.position, body.bottom ? -body.dz : thickness + body.dz);
     group.name = body.name;
+    group.userData.component = body.component;
     return group;
 }
 
@@ -209,6 +210,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
             const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
                 { depth: body.endZ - body.baseZ, bevelEnabled: false });
             const mesh = new THREE.Mesh(geometry, bodyMaterial(body));
+            mesh.userData.component = body.component;
             mesh.position.z = body.bottom ? -body.endZ : data.thickness + body.baseZ;
             addObject(mesh);
         }
@@ -216,6 +218,10 @@ export async function createBoardView(stage, url, status, onInteractive) {
         resize.observe(stage);
         reset(stage.dataset.side);
         onInteractive?.(reset);
+        if (stage.closest('[data-altium-linked]')) {
+            const { attachBoardProbe } = await import('./altium-board-probe.js');
+            attachBoardProbe(stage, camera, scene, assembly, data, render);
+        }
         if (data.models.length) worker = new Worker(new URL('./altium-step-worker.js', import.meta.url));
         const materials = new Map();
         for (let i = 0; i < data.models.length; i++) {
@@ -237,6 +243,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
             updateShadows();
             render();
         }
+        if (stage.closest('[data-altium-linked]')) stage.dispatchEvent(new Event('board-probe-ready'));
         occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
         // Start the fade after the first frame has compiled the final materials.
         render();

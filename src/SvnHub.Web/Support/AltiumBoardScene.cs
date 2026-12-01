@@ -21,7 +21,7 @@ public static class AltiumBoardScene
             MaxInflatedPayloadBytes = 64 * 1024 * 1024,
             MaxInflatedTotalBytes = 192 * 1024 * 1024
         }).Read(input, ct);
-        var bounds = board.GetFramingBounds();
+        var bounds = board.GetBoardBounds();
         if (bounds.Width <= Coord.Zero || bounds.Height <= Coord.Zero)
             throw new InvalidDataException("The board has no usable outline or geometry.");
         // Centre before sending floats to the GPU. Altium board origins can be metres away.
@@ -122,7 +122,7 @@ public static class AltiumBoardScene
             }
             bodies.Add(new
             {
-                name, model = index, bottom = b.BodyProjection == 1,
+                name, component = b.ComponentIndex, model = index, bottom = b.BodyProjection == 1,
                 position = Point(b.Model2DLocation), dz = b.Model3DDz.ToMm(),
                 rotation = new[] { b.Model3DRotX, b.Model3DRotY, b.Model3DRotZ }, rotation2D = b.Model2DRotation,
                 color = Rgb(b.BodyColor3D), opacity = Math.Clamp(b.BodyOpacity3D, 0, 1), b.OverrideColor,

@@ -38,6 +38,13 @@ public sealed class SvgRenderContext : IRenderContext
 
     private static string Fmt(double v) => v.ToString("G", CultureInfo.InvariantCulture);
 
+    /// <summary>Adds a named SVG view in the document's coordinate system.</summary>
+    public void AddView(string id, double x, double y, double width, double height)
+    {
+        _root.Add(new XElement("view", new XAttribute("id", id),
+            new XAttribute("viewBox", $"{Fmt(x)} {Fmt(y)} {Fmt(width)} {Fmt(height)}")));
+    }
+
     private string ToSvgColor(uint argb)
     {
         argb = _monochrome ?? argb;

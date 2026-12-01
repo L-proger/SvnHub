@@ -85,6 +85,9 @@ public sealed class FileModel : PageModel
     public bool IsAltiumProjectDocument { get; private set; }
     public IReadOnlyList<AltiumProjectFile> ProjectDocuments { get; private set; } = [];
     public AltiumProjectFile? ActiveProjectDocument { get; private set; }
+    public bool LinkedView { get; private set; }
+    public bool CanLinkDocuments => ProjectDocuments.Any(d => d.CanPreview && AltiumPreviewFileClassifier.GetKind(d.DocumentPath) == AltiumPreviewKind.SchematicDocument)
+        && ProjectDocuments.Any(d => d.CanPreview && AltiumPreviewFileClassifier.GetKind(d.DocumentPath) == AltiumPreviewKind.PcbDocument);
     public string AltiumDocumentPath => ActiveProjectDocument?.RepositoryFile ?? Path;
     public string AltiumPreviewLabel { get; private set; } = "";
     public string ImageContentType { get; private set; } = "application/octet-stream";
@@ -117,7 +120,7 @@ public sealed class FileModel : PageModel
         !IsInteractiveBomPreview &&
         (IsMarkdown || LineCount is not null);
 
-    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken, string? document = null)
+    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken, string? document = null, bool linked = false)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -196,6 +199,9 @@ public sealed class FileModel : PageModel
                     ? ProjectDocuments.FirstOrDefault(d => d.CanPreview)
                     : ProjectDocuments.FirstOrDefault(d => d.CanPreview && d.DocumentPath == document);
                 if (document is not null && ActiveProjectDocument is null) return NotFound();
+                LinkedView = linked && CanLinkDocuments;
+                if (LinkedView && AltiumPreviewFileClassifier.GetKind(AltiumDocumentPath) != AltiumPreviewKind.PcbDocument)
+                    ActiveProjectDocument = ProjectDocuments.First(d => d.CanPreview && AltiumPreviewFileClassifier.GetKind(d.DocumentPath) == AltiumPreviewKind.PcbDocument);
                 if (ActiveProjectDocument is not null) SetAltiumPreview(AltiumDocumentPath);
                 return Page();
             }
@@ -673,6 +679,15 @@ public sealed class FileModel : PageModel
             }
 
             var bytes = await _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
+            if (mode == "connections")
+            {
+                if (string.IsNullOrWhiteSpace(projectPath) || !AltiumPreviewFileClassifier.IsProjectPath(projectPath)
+                    || AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
+                    return BadRequest("Select a board from an Altium project.");
+                var index = await _altiumProjects.LoadConnectionsAsync(repo.LocalPath, repo.Id, userId.Value,
+                    Normalize(projectPath), Path, bytes, effectiveRev, maxServeBytes, cancellationToken);
+                return new JsonResult(index);
+            }
             if (mode == "3d")
             {
                 if (AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)

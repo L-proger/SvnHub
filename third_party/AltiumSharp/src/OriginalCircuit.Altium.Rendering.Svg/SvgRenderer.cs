@@ -94,7 +94,9 @@ public sealed class SvgRenderer : IRenderer
 
         // Crop the output to the board's bounding box: the SVG viewport takes the board's aspect ratio so
         // the board fills it with no surrounding letterbox.
-        var bounds = document.GetFramingBounds();
+        var bounds = s.CropToBoardBounds || s.ClipToBoardOutline
+            ? document.GetBoardBounds()
+            : document.GetFramingBounds();
         var (outW, outH, margin) = PcbRealisticRenderer.FitOutput(
             bounds, options.Width, options.Height, s.CropToBoardBounds && options.AutoZoom);
 
@@ -152,8 +154,11 @@ public sealed class SvgRenderer : IRenderer
         options ??= new RenderOptions();
         // Frame to the sheet page (like Altium's "fit sheet") rather than the content bounds: schematic
         // component bounds over-estimate text extents, which would otherwise zoom the page out.
-        var bytes = RenderToBytes(options, document.SheetInfo.SheetRect, 0.96, (transform, ctx) =>
+        var sheet = document.SheetInfo.SheetRect;
+        var bytes = RenderToBytes(options, sheet, 0.96, (transform, ctx) =>
         {
+            var (left, top) = transform.WorldToScreen(sheet.Min.X, sheet.Max.Y);
+            ctx.AddView("sheet", left, top, transform.ScaleValue(sheet.Width), transform.ScaleValue(sheet.Height));
             var renderer = new SchComponentRenderer(transform);
             renderer.SetFonts(document.Fonts, SchematicFontEmScale);
             renderer.Render(document, ctx);
@@ -164,7 +169,7 @@ public sealed class SvgRenderer : IRenderer
     // Builds the SVG document in memory and returns its bytes; the caller writes them to the
     // destination stream asynchronously.
     private static byte[] RenderToBytes(RenderOptions options, CoordRect bounds, double margin,
-        Action<CoordTransform, IRenderContext> draw)
+        Action<CoordTransform, SvgRenderContext> draw)
     {
         var ctx = new SvgRenderContext(options.Width, options.Height);
         ctx.Clear(ColorHelper.EdaColorToArgb(options.BackgroundColor));

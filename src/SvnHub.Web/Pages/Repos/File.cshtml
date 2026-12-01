@@ -152,6 +152,10 @@ else
     @if (Model.IsAltiumPreview)
     {
         <script src="~/js/altium-preview.js" asp-append-version="true"></script>
+        @if (Model.LinkedView)
+        {
+            <script type="module" src="~/js/altium-linked.js" asp-append-version="true"></script>
+        }
     }
     @if (Model.IsDxfPreview)
     {

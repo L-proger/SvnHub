@@ -121,6 +121,10 @@ else if (Model.IsModelPreview)
     </div>
     <script type="application/json" id="model-preview-files">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(modelPreviewFiles))</script>
 }
+else if (Model.LinkedView)
+{
+    @await Html.PartialAsync("Shared/_AltiumLinkedPreview", Model)
+}
 else if (Model.IsAltiumProjectDocument)
 {
     <div class="altium-project-layout">
@@ -131,6 +135,10 @@ else if (Model.IsAltiumProjectDocument)
                     aria-controls="project-documents" aria-expanded="false">
                 Project documents <span>@Model.ProjectDocuments.Count</span>
             </button>
+            @if (Model.CanLinkDocuments)
+            {
+                <a class="altium-document" href="@Url.Page("/Repos/File", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision, document = Model.ActiveProjectDocument?.DocumentPath, linked = true })">Inspect schematic &amp; board</a>
+            }
             <ul id="project-documents" class="collapse d-md-block list-unstyled mb-0">
                 @foreach (var file in Model.ProjectDocuments)
                 {

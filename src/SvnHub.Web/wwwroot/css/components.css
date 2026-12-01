@@ -267,6 +267,22 @@
   margin-block-end: var(--bs-card-cap-padding-y);
 }
 
+.altium-linked-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.altium-linked-document { display: flex; gap: .6rem; align-items: center; margin-block: .5rem; }
+.altium-linked-document select { min-width: 0; }
+.altium-linked-panes .altium-preview-toolbar { min-height: 3rem; align-items: center; }
+.altium-linked-panes :is(.altium-preview-frame, .altium-preview-3d) { height: clamp(22rem, 55vh, 48rem); }
+.altium-inspection { margin-top: 1rem; border-top: 1px solid var(--bs-border-color); padding-top: .75rem; }
+.altium-contacts { display: flex; gap: .35rem; flex-wrap: wrap; max-height: 9rem; overflow: auto; margin-top: .4rem; }
+.altium-linked:fullscreen { background: var(--bs-body-bg); color: var(--bs-body-color); padding: 1rem; overflow: auto; }
+.altium-linked:fullscreen :is(.altium-preview-frame, .altium-preview-3d) { height: 68vh; }
+@media (max-width: 900px) {
+  .altium-linked-panes { grid-template-columns: minmax(0, 1fr); }
+}
 .altium-project-layout {
   display: grid;
   grid-template-columns: clamp(12rem, 18vw, 17rem) minmax(0, 1fr);

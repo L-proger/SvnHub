@@ -180,6 +180,17 @@ public sealed class PcbDocument : IPcbDocument
     public IReadOnlyList<CoordPoint> GetBoardOutline()
         => _boardOutline ??= PcbBoardOutline.Parse(BoardParameters);
 
+    /// <summary>Physical board extents, or the placed geometry bounds when there is no usable outline.</summary>
+    public CoordRect GetBoardBounds() => GetOutlineBounds() ?? Bounds;
+
+    private CoordRect? GetOutlineBounds()
+    {
+        var points = GetBoardOutline();
+        if (points.Count < 3) return null;
+        var bounds = CoordRect.Union(points.Select(p => new CoordRect(p, p)));
+        return bounds.Width > Coord.Zero && bounds.Height > Coord.Zero ? bounds : null;
+    }
+
     /// <summary>
     /// Board-level parameters as an ordered key/value list — the canonical, authorable representation
     /// of the Board6 record. It preserves key order and the duplicate keys that <see cref="BoardParameters"/>
@@ -302,12 +313,7 @@ public sealed class PcbDocument : IPcbDocument
     /// </remarks>
     public CoordRect GetFramingBounds()
     {
-        var outline = GetBoardOutline();
-        if (outline.Count == 0) return Bounds;
-
-        // Seed from the outline points (Union(IEnumerable) avoids the origin-sentinel pull), then widen
-        // to include only content on or at the board — anything whose bounds touch the outline's box.
-        var outlineBounds = CoordRect.Union(outline.Select(p => new CoordRect(p, p)));
+        if (GetOutlineBounds() is not { } outlineBounds) return Bounds;
         var result = outlineBounds;
         void Fold(CoordRect r) { if (r.Intersects(outlineBounds)) result = result.Union(r); }
 

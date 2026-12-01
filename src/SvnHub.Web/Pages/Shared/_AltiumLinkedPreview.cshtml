@@ -1,0 +1,52 @@
+@model SvnHub.Web.Pages.Repos.FileModel
+@{
+    string? ProjectUrl(string? document, bool linked) => Url.Page("/Repos/File", new {
+        repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision, document, linked
+    });
+    string? PreviewUrl(string path, string? mode = null) => Url.Page("/Repos/File", null, new {
+        handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(path),
+        rev = Model.Revision, projectPath = Model.Path, mode
+    }, null);
+}
+<section class="altium-linked" data-altium-linked data-index-url="@PreviewUrl(Model.AltiumDocumentPath, "connections")" aria-label="Linked schematic and board">
+    <div class="d-flex align-items-center gap-3 flex-wrap mb-2">
+        <a href="@ProjectUrl(Model.ActiveProjectDocument?.DocumentPath, false)">Project documents</a>
+        <button type="button" class="btn btn-sm repo-view-tool ms-auto" data-linked-expand hidden>Expand view</button>
+    </div>
+    <div class="altium-linked-panes">
+        <section class="altium-preview" data-altium-preview aria-label="Schematic">
+            <label class="altium-linked-document">Schematic
+                <select class="form-select form-select-sm" data-linked-sheet>
+                    @foreach (var doc in Model.ProjectDocuments.Where(d => d.CanPreview && d.RepositoryFile!.EndsWith(".SchDoc", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        <option value="@PreviewUrl(doc.RepositoryFile!)" data-path="@doc.RepositoryFile">@doc.DocumentPath</option>
+                    }
+                </select>
+            </label>
+            <div class="altium-preview-toolbar d-flex justify-content-end">
+                <button type="button" class="btn btn-sm repo-view-tool" data-altium-reset>Reset view</button>
+            </div>
+            <iframe class="altium-preview-frame" title="Project schematic" sandbox="allow-same-origin"></iframe>
+        </section>
+        <div data-linked-board>
+            <label class="altium-linked-document">Board
+                <select class="form-select form-select-sm" data-board-url>
+                    @foreach (var doc in Model.ProjectDocuments.Where(d => d.CanPreview && d.RepositoryFile!.EndsWith(".PcbDoc", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        <option selected="@(doc == Model.ActiveProjectDocument)" value="@ProjectUrl(doc.DocumentPath, true)">@doc.DocumentPath</option>
+                    }
+                </select>
+            </label>
+            @await Html.PartialAsync("Shared/_AltiumDocumentPreview", Model)
+        </div>
+    </div>
+    <div class="altium-inspection" aria-label="Selection">
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <strong data-linked-title role="status">Loading connections…</strong>
+            <button type="button" class="btn btn-sm repo-view-tool ms-auto" data-linked-locate hidden>Locate on sheet</button>
+            <button type="button" class="btn btn-sm repo-view-tool" data-linked-clear hidden>Clear</button>
+        </div>
+        <div class="small text-muted" data-linked-info></div>
+        <div class="altium-contacts" data-linked-contacts></div>
+    </div>
+</section>

@@ -188,6 +188,34 @@ public sealed class AltiumProjectBomLoader
         return files;
     }
 
+    public async Task<object> LoadConnectionsAsync(string repoLocalPath, Guid repoId, Guid userId, string projectPath,
+        string boardPath, byte[] boardBytes, long revision, long maxFileBytes, CancellationToken ct)
+    {
+        var files = await ListDocumentsAsync(repoLocalPath, repoId, userId, projectPath, revision, maxFileBytes, ct);
+        if (!files.Any(f => f.RepositoryFile == boardPath))
+            throw new InvalidOperationException("The board is outside this project.");
+        var manifest = await ReadProjectManifestAsync(repoLocalPath, projectPath, revision, maxFileBytes, ct);
+        var sheets = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        long total = boardBytes.LongLength;
+        foreach (var path in files.Select(f => f.RepositoryFile).OfType<string>().Distinct()
+                     .Where(p => AltiumPreviewFileClassifier.GetKind(p) == AltiumPreviewKind.SchematicDocument))
+        {
+            var size = await _svnlook.GetFileSizeAsync(repoLocalPath, path, revision, ct);
+            if (size > maxFileBytes || (total += size) > Math.Max(maxFileBytes, 192L * 1024 * 1024))
+                throw new InvalidOperationException("Project exceeds the linked preview size limit.");
+            sheets[path] = await _svnlook.CatBytesAsync(repoLocalPath, path, revision, ct);
+        }
+        var hierarchy = await ProjectHierarchy.LoadAsync(manifest, (path, usedBy) =>
+        {
+            var resolved = ResolveProjectDocumentPath(usedBy ?? projectPath, path);
+            var actual = files.FirstOrDefault(f => resolved is not null && string.Equals(
+                ResolveProjectDocumentPath(projectPath, f.DocumentPath), resolved, StringComparison.OrdinalIgnoreCase))?.RepositoryFile;
+            return actual is not null && sheets.TryGetValue(actual, out var data)
+                ? (new MemoryStream(data, writable: false), actual) : (null, null);
+        }, cancellationToken: ct);
+        return AltiumConnectionIndex.Build(hierarchy, boardBytes, ct);
+    }
+
     private async IAsyncEnumerable<(string Path, AltiumProject Project)> FindReferencingProjectsAsync(
         string repoLocalPath,
         Guid repoId,

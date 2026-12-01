@@ -1,6 +1,4 @@
-(() => {
-    const root = document.querySelector('[data-altium-preview]');
-    if (!root) return;
+document.querySelectorAll('[data-altium-preview]').forEach(root => {
 
     const frame = root.querySelector('.altium-preview-frame');
     const buttons = Array.from(root.querySelectorAll('[data-altium-side]'));
@@ -20,7 +18,7 @@
     }
 
     const expandButton = root.querySelector('[data-altium-expand]');
-    if (document.fullscreenEnabled) {
+    if (expandButton && document.fullscreenEnabled) {
         expandButton.hidden = false;
         expandButton.addEventListener('click', async () => {
             try {
@@ -38,7 +36,6 @@
 
     let svg = null;
     let baseViewBox = null;
-    let viewport = { panX: 0, panY: 0, zoom: 1 };
     let panStart = null;
 
     function clamp(value, min, max) {
@@ -68,52 +65,31 @@
         return [0, 0, 1600, 1200];
     }
 
-    function getDisplayViewBox() {
-        const [baseX, baseY, baseWidth, baseHeight] = baseViewBox;
-        const width = baseWidth / viewport.zoom;
-        const height = baseHeight / viewport.zoom;
-        const x = baseX + ((baseWidth - width) / 2) + (viewport.panX * baseWidth);
-        const y = baseY + ((baseHeight - height) / 2) + (viewport.panY * baseHeight);
-        return [x, y, width, height];
-    }
-
-    function applyViewBox() {
-        if (!svg || !baseViewBox) return;
-        svg.setAttribute('viewBox', getDisplayViewBox().join(' '));
+    function setViewBox(x, y, width, height) {
+        svg.setAttribute('viewBox', [x, y, width, height].join(' '));
     }
 
     function resetView() {
-        viewport = { panX: 0, panY: 0, zoom: 1 };
-        applyViewBox();
+        if (svg && baseViewBox) setViewBox(...baseViewBox);
+    }
+
+    function svgPointAt(clientX, clientY) {
+        const matrix = svg?.getScreenCTM();
+        if (!matrix) return null;
+        const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+        return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
     }
 
     function zoomAt(clientX, clientY, delta) {
-        if (!svg || !baseViewBox) return;
-
-        const rect = svg.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-
-        const oldZoom = viewport.zoom;
+        const anchor = svgPointAt(clientX, clientY);
+        if (!anchor) return;
+        const { x, y, width } = svg.viewBox.baseVal;
+        const oldZoom = baseViewBox[2] / width;
         const nextZoom = clamp(oldZoom * Math.exp(delta), 0.5, 32);
-        if (Math.abs(nextZoom - oldZoom) < 0.001) return;
-
-        const [baseX, baseY, baseWidth, baseHeight] = baseViewBox;
-        const [oldX, oldY, oldWidth, oldHeight] = getDisplayViewBox();
-        const pointerX = clamp((clientX - rect.left) / rect.width, 0, 1);
-        const pointerY = clamp((clientY - rect.top) / rect.height, 0, 1);
-        const targetX = oldX + (pointerX * oldWidth);
-        const targetY = oldY + (pointerY * oldHeight);
-        const nextWidth = baseWidth / nextZoom;
-        const nextHeight = baseHeight / nextZoom;
-        const nextX = targetX - (pointerX * nextWidth);
-        const nextY = targetY - (pointerY * nextHeight);
-
-        viewport = {
-            panX: (nextX - baseX - ((baseWidth - nextWidth) / 2)) / baseWidth,
-            panY: (nextY - baseY - ((baseHeight - nextHeight) / 2)) / baseHeight,
-            zoom: nextZoom,
-        };
-        applyViewBox();
+        if (nextZoom === oldZoom) return;
+        const ratio = oldZoom / nextZoom;
+        setViewBox(anchor.x + (x - anchor.x) * ratio, anchor.y + (y - anchor.y) * ratio,
+            baseViewBox[2] / nextZoom, baseViewBox[3] / nextZoom);
     }
 
     function stopPan(event) {
@@ -124,10 +100,21 @@
 
     function attachSvgInteractions() {
         const previewDocument = frame.contentDocument;
-        svg = previewDocument?.querySelector('svg') || null;
+        const next = previewDocument?.querySelector('svg') || null;
+        if (next === svg) return;
+        svg = next;
+        panStart = null;
+        frame.classList.remove('is-panning');
         if (!previewDocument || !svg) return;
 
-        baseViewBox = getSvgViewBox(svg);
+        // The sheet view describes the paper inside the exported canvas. Board SVGs
+        // already use the physical board bounds as their viewport.
+        const [x, y, width, height] = parseViewBox(svg.querySelector('view#sheet')?.getAttribute('viewBox'))
+            ?? getSvgViewBox(svg);
+        const fitFraction = 0.96;
+        const fitWidth = width / fitFraction;
+        const fitHeight = height / fitFraction;
+        baseViewBox = [x + (width - fitWidth) / 2, y + (height - fitHeight) / 2, fitWidth, fitHeight];
         previewDocument.documentElement.style.width = '100%';
         previewDocument.documentElement.style.height = '100%';
 
@@ -152,29 +139,19 @@
 
         previewDocument.addEventListener('pointerdown', (event) => {
             if (event.button !== 0) return;
+            const anchor = svgPointAt(event.clientX, event.clientY);
+            if (!anchor) return;
             event.preventDefault();
-            panStart = {
-                pointerId: event.pointerId,
-                clientX: event.clientX,
-                clientY: event.clientY,
-                panX: viewport.panX,
-                panY: viewport.panY,
-            };
+            panStart = { pointerId: event.pointerId, anchor };
             frame.classList.add('is-panning');
         });
 
         previewDocument.addEventListener('pointermove', (event) => {
-            if (!panStart || panStart.pointerId !== event.pointerId || !baseViewBox) return;
-
-            const rect = svg.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return;
-
-            viewport = {
-                panX: panStart.panX - ((event.clientX - panStart.clientX) / rect.width / viewport.zoom),
-                panY: panStart.panY - ((event.clientY - panStart.clientY) / rect.height / viewport.zoom),
-                zoom: viewport.zoom,
-            };
-            applyViewBox();
+            if (!panStart || panStart.pointerId !== event.pointerId) return;
+            const point = svgPointAt(event.clientX, event.clientY);
+            if (!point) return;
+            const { x, y, width, height } = svg.viewBox.baseVal;
+            setViewBox(x + panStart.anchor.x - point.x, y + panStart.anchor.y - point.y, width, height);
         });
 
         previewDocument.addEventListener('pointerup', stopPan);
@@ -182,6 +159,14 @@
     }
 
     frame.addEventListener('load', attachSvgInteractions);
+    attachSvgInteractions();
+    root.addEventListener('altium-locate', event => {
+        if (!svg || !baseViewBox) return;
+        const [, , w, h] = baseViewBox;
+        const box = event.detail;
+        const zoom = clamp(Math.min(w / (box.width + 20), h / (box.height + 20)) * 0.8, 1, 16);
+        setViewBox(box.x + (box.width - w / zoom) / 2, box.y + (box.height - h / zoom) / 2, w / zoom, h / zoom);
+    });
     const stage = root.querySelector('[data-altium-stage]');
     const status = root.querySelector('[data-altium-status]');
     const modes = Array.from(root.querySelectorAll('[data-altium-mode]'));
@@ -259,4 +244,4 @@
             }
         });
     });
-})();
+});
