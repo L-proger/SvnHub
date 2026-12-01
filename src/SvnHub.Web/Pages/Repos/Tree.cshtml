@@ -48,12 +48,12 @@
 
     if (!string.IsNullOrWhiteSpace(tortoiseCheckoutUrl))
     {
-        treeActions.Add(new RepositoryObjectActionModel("Checkout", Href: tortoiseCheckoutUrl));
+        moreActions.Add(new RepositoryObjectActionModel("Checkout", Href: tortoiseCheckoutUrl));
     }
 
     if (!string.IsNullOrWhiteSpace(checkoutUrl))
     {
-        moreActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: checkoutUrl, CopyMessageTarget: "#treeCopyMsg"));
+        treeActions.Add(new RepositoryObjectActionModel("Copy SVN URL", CopyText: checkoutUrl, CopyMessageTarget: "#treeCopyMsg"));
     }
 
     if (Model.CanWriteActions && Model.Path != "/")
