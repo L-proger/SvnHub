@@ -1,0 +1,35 @@
+@model SvnHub.Web.Pages.Repos.Issues.EditorModel
+@{ var number = ViewContext.RouteData.Values["number"]; }
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", Model.Breadcrumb)
+<h1 class="h3 my-3">@(number is null ? "New issue" : $"Edit issue #{number}")</h1>
+<form method="post" enctype="multipart/form-data">
+    <div asp-validation-summary="All" class="text-danger"></div>
+    <input type="hidden" asp-for="Version" />
+    <div class="row g-3">
+        <div class="col-lg-9">
+            <div class="card card-body">
+                <label class="form-label" asp-for="Title">Title</label>
+                <input class="form-control mb-3" asp-for="Title" required maxlength="200" autofocus />
+                <label class="form-label" for="Body">Description</label>
+                <partial name="_MarkdownInput" model="@(Model.Body ?? string.Empty)" />
+                @if (number is null)
+                {
+                    <partial name="_AttachFiles" />
+                }
+            </div>
+        </div>
+        <aside class="col-lg-3">
+            <div class="card card-body">
+                <label class="form-label" asp-for="Assignee">Assignee</label>
+                <select class="form-select mb-3" asp-for="Assignee" asp-items="Model.Assignees"><option value="">Unassigned</option></select>
+                <label class="form-label" asp-for="Labels">Labels</label>
+                <input class="form-control" asp-for="Labels" aria-describedby="labels-help" />
+                <div class="form-text" id="labels-help">Separate labels with commas.</div>
+            </div>
+        </aside>
+    </div>
+    <div class="d-flex align-items-center gap-3 mt-3">
+        <button class="btn btn-primary">@(number is null ? "Create issue" : "Save changes")</button>
+        <a href="@(number is null ? Url.Page("Index", new { repoName = Model.RepoName }) : Url.Page("Detail", new { repoName = Model.RepoName, number }))">Cancel</a>
+    </div>
+</form>

@@ -1,0 +1,51 @@
+@model SvnHub.Web.Support.IIssueListView
+@{ var results = Model.Results; }
+<div class="card">
+    <nav class="card-header nav nav-pills gap-1" aria-label="Issue status">
+        <a class="nav-link @(!Model.Closed ? "active" : "")" aria-current="@(!Model.Closed ? "page" : null)" href="@Url.Page("Index", Model.Filters(false))">Open <span class="ms-1">@results.Open</span></a>
+        <a class="nav-link @(Model.Closed ? "active" : "")" aria-current="@(Model.Closed ? "page" : null)" href="@Url.Page("Index", Model.Filters(true))">Closed <span class="ms-1">@results.Closed</span></a>
+    </nav>
+    @if (results.Rows.Count == 0)
+    {
+        <div class="text-center py-5">
+            <h2 class="h5">@(Model.IsFiltered ? "No matching issues" : Model.Closed ? "No closed issues" : "No open issues")</h2>
+            @if (Model.IsFiltered)
+            {
+                <a href="@Url.Page(null, new { closed = Model.Closed })">Clear filters</a>
+            }
+        </div>
+    }
+    <ul class="list-group list-group-flush">
+        @foreach (var issue in results.Rows)
+        {
+            <li class="list-group-item d-flex flex-wrap justify-content-between gap-2 py-3">
+                <div class="text-break">
+                    <a class="fw-semibold" asp-page="/Repos/Issues/Detail" asp-route-repoName="@Model.RepositoryName(issue.RepositoryId)" asp-route-number="@issue.Number">@issue.Title</a>
+                    @foreach (var label in issue.Labels)
+                    {
+                        <span class="badge text-bg-secondary">@label</span>
+                    }
+                    <div class="small text-muted">@(Model.ShowRepositoryName ? Model.RepositoryName(issue.RepositoryId) : "")#@issue.Number opened by @Model.UserName(issue.Author) · <time data-local-datetime datetime="@issue.Created.ToString("O")">@issue.Created.ToString("yyyy-MM-dd")</time></div>
+                </div>
+                <div class="small text-muted align-self-center">
+                    @if (issue.Assignee is Guid assigned)
+                    {
+                        <span class="me-2">@Model.UserName(assigned)</span>
+                    }
+                    @if (issue.Comments > 0)
+                    {
+                        <span>@issue.Comments @(issue.Comments == 1 ? "comment" : "comments")</span>
+                    }
+                </div>
+            </li>
+        }
+    </ul>
+</div>
+@if (results.Pages > 1)
+{
+    <nav aria-label="Issue pages" class="d-flex align-items-center justify-content-center gap-3 mt-3">
+        @if (results.Page > 1) { <a href="@Url.Page("Index", Model.Filters(Model.Closed, results.Page - 1))">Previous</a> }
+        <span>@results.Page / @results.Pages</span>
+        @if (results.Page < results.Pages) { <a href="@Url.Page("Index", Model.Filters(Model.Closed, results.Page + 1))">Next</a> }
+    </nav>
+}

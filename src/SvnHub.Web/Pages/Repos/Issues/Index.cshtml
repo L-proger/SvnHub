@@ -1,0 +1,33 @@
+@page "/repos/{repoName}/issues"
+@model SvnHub.Web.Pages.Repos.Issues.IndexModel
+@{
+    ViewData["Title"] = $"Issues · {Model.RepoName}";
+}
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", Model.Breadcrumb)
+<div class="d-flex justify-content-between align-items-center my-3">
+    <h1 class="h3 mb-0">Issues</h1>
+    @if (Model.CanWrite)
+    {
+        <a class="btn btn-primary" asp-page="New" asp-route-repoName="@Model.RepoName">New issue</a>
+    }
+</div>
+<form method="get" class="row g-2 mb-3" role="search">
+    <input type="hidden" name="closed" value="@(Model.Closed ? "true" : "false")" />
+    <div class="col-md">
+        <input class="form-control" type="search" name="q" value="@Model.Query" aria-label="Search issues" placeholder="Search issues by title, description or #number" />
+    </div>
+    <div class="col-md-2">
+        <input class="form-control" name="label" value="@Model.Label" aria-label="Filter by label" placeholder="Filter by label" />
+    </div>
+    <div class="col-md-3">
+        <select class="form-select" name="assignee" aria-label="Filter by assignee">
+            <option value="">All assignees</option>
+            @foreach (var user in Model.Assignees)
+            {
+                <option value="@user.Value" selected="@(Model.Assignee?.ToString() == user.Value)">@user.Text</option>
+            }
+        </select>
+    </div>
+    <div class="col-auto"><button class="btn btn-outline-secondary">Search</button></div>
+</form>
+<partial name="_IssueList" model="Model" />

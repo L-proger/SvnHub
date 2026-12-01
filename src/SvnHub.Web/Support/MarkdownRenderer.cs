@@ -8,6 +8,11 @@ namespace SvnHub.Web.Support;
 public static class MarkdownRenderer
 {
     private static readonly MarkdownPipeline Pipeline = CreatePipeline();
+    private static readonly MarkdownPipeline IssuePipeline = new MarkdownPipelineBuilder()
+        .UsePipeTables().UseTaskLists().UseEmphasisExtras().UseAutoLinks().DisableHtml().Build();
+
+    public static string RenderIssue(string markdown, string repoName) =>
+        SanitizeAndRewrite(Markdown.ToHtml(markdown, IssuePipeline), new MarkdownContext(repoName, "/", Revision: null));
 
     public static string Render(string markdown) => Render(markdown, context: null);
 

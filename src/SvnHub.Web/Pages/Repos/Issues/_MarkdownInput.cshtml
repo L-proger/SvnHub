@@ -1,0 +1,11 @@
+@model string
+<div data-issue-editor data-preview-url="@Url.Page(null, "Preview", ViewContext.RouteData.Values)">
+    <div class="mb-2" hidden data-editor-controls>
+        <div class="btn-group btn-group-sm" aria-label="Markdown editor mode" role="group">
+            <button type="button" class="btn btn-outline-secondary active" data-write aria-pressed="true">Write</button>
+            <button type="button" class="btn btn-outline-secondary" data-preview aria-pressed="false">Preview</button>
+        </div>
+    </div>
+    <textarea class="form-control" rows="7" id="Body" name="Body" maxlength="64000" placeholder="Write in Markdown">@Model</textarea>
+    <div class="md rounded border p-3 overflow-auto" aria-live="polite" hidden data-output></div>
+</div>

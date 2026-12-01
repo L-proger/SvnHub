@@ -1,0 +1,38 @@
+@page "/issues"
+@model SvnHub.Web.Pages.Issues.IndexModel
+@{
+    ViewData["Title"] = "Issues";
+    var scopes = new[] { ("all", "All issues"), ("assigned", "Assigned to you"), ("created", "Created by you"), ("mentioned", "Mentioning you") };
+}
+<h1 class="h3 mb-3">Issues</h1>
+<div class="row g-3">
+    <aside class="col-md-3">
+        <nav class="nav nav-pills flex-md-column gap-1" aria-label="Issue scope">
+            @foreach (var (key, name) in scopes)
+            {
+                <a class="nav-link @(key == Model.Scope ? "active" : "")" aria-current="@(key == Model.Scope ? "page" : null)"
+                   asp-page="Index" asp-route-scope="@key" asp-route-closed="@Model.Closed" asp-route-q="@Model.Query" asp-route-repo="@Model.Repo">@name</a>
+            }
+        </nav>
+    </aside>
+    <div class="col-md-9">
+        <form method="get" class="row g-2 mb-3" role="search">
+            <input type="hidden" name="scope" value="@Model.Scope" />
+            <input type="hidden" name="closed" value="@(Model.Closed ? "true" : "false")" />
+            <div class="col-sm">
+                <input type="search" name="q" value="@Model.Query" class="form-control" aria-label="Search issues" placeholder="Search issues by title, description or #number" />
+            </div>
+            <div class="col-sm-4">
+                <select name="repo" class="form-select" aria-label="Filter by repository">
+                    <option value="">All repositories</option>
+                    @foreach (var (id, name) in Model.Repositories)
+                    {
+                        <option value="@id" selected="@(Model.Repo == id)">@name</option>
+                    }
+                </select>
+            </div>
+            <div class="col-auto"><button class="btn btn-outline-secondary">Search</button></div>
+        </form>
+        <partial name="_IssueList" model="Model" />
+    </div>
+</div>

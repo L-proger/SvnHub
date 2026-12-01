@@ -134,6 +134,7 @@ builder.Services
     .AddAuthorizationFilters();
 
 builder.Services.AddSingleton<IPortalStore, MultiFilePortalStore>();
+builder.Services.AddSingleton<IRepositoryIssueStore, SqliteRepositoryIssueStore>();
 builder.Services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
 builder.Services.AddSingleton<IHtpasswdService, HtpasswdService>();
 builder.Services.AddSingleton<IAuthFilesWriter, AuthFilesWriter>();

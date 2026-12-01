@@ -11,6 +11,7 @@
     var fullWidth = ViewData["FullWidth"] is true;
     var pagePath = ViewContext.RouteData.Values["page"]?.ToString() ?? "";
     var inRepositories = pagePath.StartsWith("/Repos/", StringComparison.OrdinalIgnoreCase);
+    var inIssues = pagePath.StartsWith("/Issues/", StringComparison.OrdinalIgnoreCase);
     var inAdministration = pagePath.StartsWith("/Admin/", StringComparison.OrdinalIgnoreCase);
 }
 <!DOCTYPE html>
@@ -56,7 +57,7 @@
 <body>
 <header>
     <nav class="navbar navbar-expand-md bg-body-tertiary border-bottom mb-3">
-        <div class="container">
+        <div class="container-fluid px-3 px-xl-4">
             @{
                 var isAuthenticated = User?.Identity?.IsAuthenticated ?? false;
                 var brandPage = isAuthenticated ? "/Repos/Index" : "/Index";
@@ -80,6 +81,9 @@
                     {
                         <li class="nav-item">
                             <a class="nav-link @(inRepositories ? "active" : null)" aria-current="@(inRepositories ? "location" : null)" asp-area="" asp-page="/Repos/Index">Repositories</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link @(inIssues ? "active" : null)" aria-current="@(inIssues ? "page" : null)" asp-page="/Issues/Index">Issues</a>
                         </li>
                     }
                     @if (User is not null && (User.IsInRole("admin.users") || User.IsInRole("owner") || User.IsInRole("admin.system")))

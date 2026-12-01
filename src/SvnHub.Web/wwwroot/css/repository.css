@@ -22,6 +22,67 @@
   font: .78rem/1.5 var(--bs-font-monospace);
 }
 
+.repo-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 .4rem;
+  margin-top: .45rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.repo-sections > :is(a, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .5rem .65rem;
+  border-bottom: 2px solid transparent;
+  color: var(--bs-secondary-color);
+  font-size: .9rem;
+  text-decoration: none;
+}
+
+.repo-sections > ::before {
+  content: "";
+  width: 1.05rem;
+  height: 1.05rem;
+  background-color: currentColor;
+  mask: var(--section-icon) center / contain no-repeat;
+}
+
+.repo-sections a:hover,
+.repo-sections a:focus-visible {
+  background-color: var(--sp-row-hover);
+  color: var(--bs-emphasis-color);
+}
+
+.repo-sections [aria-current] {
+  color: var(--bs-emphasis-color);
+  border-bottom-color: var(--sp-link-color);
+  font-weight: 600;
+}
+
+.repo-section-files { --section-icon: url("../lib/material-icons/icons/folder.svg"); }
+.repo-section-issues { --section-icon: url("../lib/material-icons/icons/todo.svg"); }
+.repo-section-externals { --section-icon: url("../lib/material-icons/icons/routing.svg"); }
+.repo-section-settings {
+  --section-icon: url("../lib/material-icons/icons/settings.svg");
+  margin-inline-start: auto;
+}
+
+.repo-section-count {
+  padding: .05rem .4rem;
+  border-radius: 1rem;
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--bs-body-color);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 575.98px) {
+  .repo-sections { column-gap: 0; }
+  .repo-sections > :is(a, span) { gap: .25rem; padding-inline: .35rem; }
+}
+
 .repo-view-nav {
   display: inline-flex;
   align-items: center;

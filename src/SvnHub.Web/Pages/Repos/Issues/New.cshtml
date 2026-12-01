@@ -1,0 +1,5 @@
+@page "/repos/{repoName}/issues/new"
+@model SvnHub.Web.Pages.Repos.Issues.EditorModel
+@{ ViewData["Title"] = $"New issue · {Model.RepoName}"; }
+<partial name="_Editor" model="Model" />
+@section Scripts { <script src="~/js/issue-editor.js" asp-append-version="true"></script> }

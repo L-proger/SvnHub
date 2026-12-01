@@ -1,0 +1,76 @@
+@page "/repos/{repoName}/issues/{number:int}"
+@model SvnHub.Web.Pages.Repos.Issues.DetailModel
+@using SvnHub.App.Storage
+@{
+    var thread = Model.Thread;
+    var issue = thread.Issue;
+    ViewData["Title"] = $"{issue.Title} #{issue.Number} · {Model.RepoName}";
+}
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", Model.Breadcrumb)
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mt-3">
+    <h1 class="h3 text-break">@issue.Title <span class="text-muted fw-normal">#@issue.Number</span></h1>
+    @if (Model.CanWrite)
+    {
+        <div class="d-flex gap-2">
+            <a class="btn btn-sm btn-outline-secondary" asp-page="Edit" asp-route-repoName="@Model.RepoName" asp-route-number="@issue.Number">Edit</a>
+            <a class="btn btn-sm btn-outline-primary" asp-page="New" asp-route-repoName="@Model.RepoName">New issue</a>
+        </div>
+    }
+</div>
+<p class="small text-muted"><span class="badge @(issue.Closed ? "text-bg-secondary" : "text-bg-success")">@(issue.Closed ? "Closed" : "Open")</span>
+    Opened by @Model.UserName(issue.Author) · <time data-local-datetime datetime="@issue.Created.ToString("O")">@issue.Created.ToString("yyyy-MM-dd")</time>
+    · @issue.Comments @(issue.Comments == 1 ? "comment" : "comments")
+</p>
+<div class="row g-3">
+    <div class="col-lg-9">
+        <article class="card mb-3">
+            <div class="card-header fw-semibold">@Model.UserName(issue.Author)</div>
+            <div class="card-body md text-break">
+                @if (thread.Body.Length == 0) { <em class="text-muted">No description provided.</em> }
+                else { @Html.Raw(MarkdownRenderer.RenderIssue(thread.Body, Model.RepoName)) }
+            </div>
+            <partial name="_Attachments" model="thread.Attachments[null]" />
+        </article>
+        @foreach (var item in thread.Activity)
+        {
+            if (item.Kind == IssueActivityKind.Comment)
+            {
+                <article class="card mb-3">
+                    <div class="card-header"><strong>@Model.UserName(item.Author)</strong> <time class="small text-muted" data-local-datetime datetime="@item.Date.ToString("O")">@item.Date.ToString("yyyy-MM-dd")</time></div>
+                    <div class="card-body md text-break">@Html.Raw(MarkdownRenderer.RenderIssue(item.Body, Model.RepoName))</div>
+                    <partial name="_Attachments" model="thread.Attachments[item.Id]" />
+                </article>
+            }
+            else
+            {
+                <p class="small text-muted">@Model.UserName(item.Author) @(item.Kind == IssueActivityKind.Closed ? "closed" : "reopened") this issue · <time data-local-datetime datetime="@item.Date.ToString("O")">@item.Date.ToString("yyyy-MM-dd")</time></p>
+            }
+        }
+        @if (Model.CanWrite)
+        {
+            <form method="post" asp-page-handler="Reply" enctype="multipart/form-data" class="card card-body">
+                <div asp-validation-summary="All" class="text-danger"></div>
+                <label for="Body" class="form-label">Leave a comment</label>
+                <partial name="_MarkdownInput" model="@(Model.Body ?? string.Empty)" />
+                <partial name="_AttachFiles" />
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-primary" name="command" value="comment">Comment</button>
+                    <button class="btn btn-outline-secondary" name="command" value="@(issue.Closed ? "reopen" : "close")">@(issue.Closed ? "Reopen issue" : "Close issue")</button>
+                </div>
+            </form>
+        }
+    </div>
+    <aside class="col-lg-3">
+        <dl class="card card-body">
+            <dt>Assignee</dt><dd>@(issue.Assignee.HasValue ? Model.UserName(issue.Assignee.Value) : "Unassigned")</dd>
+            <dt>Labels</dt><dd class="mb-0">
+                @if (issue.Labels.Count == 0) { <span class="text-muted">No labels</span> }
+                @foreach (var label in issue.Labels)
+                {
+                    <a class="badge text-bg-secondary" asp-page="Index" asp-route-repoName="@Model.RepoName" asp-route-closed="@issue.Closed" asp-route-label="@label">@label</a>
+                }
+            </dd>
+        </dl>
+    </aside>
+</div>
+@section Scripts { <script src="~/js/issue-editor.js" asp-append-version="true"></script> }

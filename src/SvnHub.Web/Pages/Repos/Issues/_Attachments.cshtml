@@ -1,0 +1,10 @@
+@model IEnumerable<SvnHub.App.Storage.IssueAttachment>
+@if (Model.Any())
+{
+    <ul class="list-unstyled card-footer small mb-0">
+        @foreach (var file in Model)
+        {
+            <li><a asp-page-handler="Attachment" asp-route-attachmentId="@file.Id" download>@file.FileName</a></li>
+        }
+    </ul>
+}
