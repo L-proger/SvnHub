@@ -2,6 +2,9 @@
 @model SvnHub.Web.Pages.Repos.DiffModel
 @{
     ViewData["Title"] = $"{Model.RepoName} - Diff r{Model.Revision} {Model.Path}";
+    var visualDiff = !Model.IsDirectory && !Model.IsTruncated && Model.Diff is { } patch &&
+        patch.Contains("\n@@ ", StringComparison.Ordinal) && !patch.Contains("\nProperty changes on:", StringComparison.Ordinal) &&
+        LineNumberHelper.CountLines(patch) <= 6_000;
 }
 
 @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.Revision, Model.Revision, Model.CanOpenSettings))
@@ -36,6 +39,10 @@ else
             {
                 <div class="text-muted">No diff output.</div>
             }
+            else if (visualDiff)
+            {
+                @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Diff, Model.RepoName))
+            }
             else
             {
                 <div class="code-src">
@@ -48,4 +55,17 @@ else
             }
         </div>
     </div>
+}
+@section Head {
+    @if (visualDiff)
+    {
+        <link rel="stylesheet" href="~/lib/diff2html/diff2html.min.css" asp-append-version="true" />
+    }
+}
+@section Scripts {
+    @if (visualDiff)
+    {
+        <script src="~/lib/diff2html/diff2html.min.js" asp-append-version="true"></script>
+        <script src="~/js/text-compare.js" asp-append-version="true"></script>
+    }
 }

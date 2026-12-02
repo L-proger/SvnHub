@@ -57,7 +57,8 @@ public sealed class HistoryModel : PageModel
             return NotFound();
         }
 
-        if (_access.GetAccess(userId.Value, repo.Id, Path) < AccessLevel.Read)
+        var permissions = _access.CreateEvaluationContext(userId.Value);
+        if (permissions.GetAccess(repo.Id, Path) < AccessLevel.Read)
         {
             return Forbid();
         }
@@ -106,7 +107,7 @@ public sealed class HistoryModel : PageModel
                 }
             }
 
-            Rows = history.Select(LoadOne).ToArray();
+            Rows = history.Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read).Select(LoadOne).ToArray();
         }
         catch (Exception ex)
         {

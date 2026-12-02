@@ -15,7 +15,10 @@
 
     var checkoutUrl = Model.GetCheckoutUrl(Model.Path);
     var tortoiseCheckoutUrl = TortoiseSvnCommandUrl.BuildCheckoutUrl(checkoutUrl);
-    var treeActions = new List<RepositoryObjectActionModel>();
+    var treeActions = new List<RepositoryObjectActionModel>
+    {
+        new("Compare…", Href: Url.Page("/Repos/Compare", new { repoName = Model.RepoName, afterPath = Model.Path, afterRev = Model.Revision }))
+    };
     var moreActions = new List<RepositoryObjectActionModel>();
     if (Model.CanWriteActions)
     {

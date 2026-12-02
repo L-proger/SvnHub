@@ -10,7 +10,7 @@ using static SvnHub.Infrastructure.System.Native.SvnPool;
 
 namespace SvnHub.Infrastructure.System.Native;
 
-internal sealed unsafe class SvnRepository : ISvnRevisionReader
+internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
 {
     internal SvnPool Pool { get; }
     internal svn_repos_t* Handle { get; }
@@ -86,6 +86,40 @@ internal sealed unsafe class SvnRepository : ISvnRevisionReader
         return FileSize(scratch.Utf8(RepositoryPath(path)), scratch);
     }
 
+    public SvnTreeEntry? GetEntry(string path)
+    {
+        using var scratch = new SvnPool(Pool);
+        path = RepositoryPath(path);
+        var name = scratch.Utf8(path);
+        svn_node_kind_t kind;
+        Check(svn_fs_check_path(&kind, Root, name, scratch.Handle));
+        if (kind == svn_node_kind_t.svn_node_none) return null;
+        return new SvnTreeEntry(path[(path.LastIndexOf('/') + 1)..], path, kind == svn_node_kind_t.svn_node_dir)
+        {
+            SizeBytes = kind == svn_node_kind_t.svn_node_file ? FileSize(name, scratch) : null
+        };
+    }
+
+    public string? PathAtRevision(string path, long revision)
+    {
+        using var scratch = new SvnPool(Pool);
+        var number = RevisionValue(revision);
+        var revisions = SingleRevision(number.number, scratch);
+        apr_hash_t* locations;
+        Check(svn_repos_trace_node_locations(Fs, &locations, scratch.Utf8(RepositoryPath(path)), Number.number,
+            revisions, null, null, scratch.Handle));
+        var location = (sbyte*)apr_hash_get(locations, &number.number, revisions->elt_size);
+        return location == null ? null : Text(location);
+    }
+
+    // svn_revnum_t is 32 bits on Windows and 64 bits on Linux.
+    private static apr_array_header_t* SingleRevision<T>(T number, SvnPool pool) where T : unmanaged
+    {
+        var revisions = apr_array_make(pool.Handle, 1, sizeof(T));
+        *(T*)apr_array_push(revisions) = number;
+        return revisions;
+    }
+
     private long FileSize(sbyte* path, SvnPool scratch)
     {
         svn_dirent_t entry;
@@ -103,8 +137,7 @@ internal sealed unsafe class SvnRepository : ISvnRevisionReader
         {
             using var scratch = new SvnPool(Pool);
             cancellation.ThrowIfCancellationRequested();
-            apr_hash_t* entries;
-            Check(svn_fs_dir_entries(&entries, Root, scratch.Utf8(directory), scratch.Handle));
+            var entries = DirectoryEntries(Root, directory, scratch);
             for (var it = apr_hash_first(scratch.Handle, entries); it != null; it = apr_hash_next(it))
             {
                 cancellation.ThrowIfCancellationRequested();

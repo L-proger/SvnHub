@@ -17,6 +17,11 @@
 
     var fileActions = new List<RepositoryObjectActionModel>();
     var moreActions = new List<RepositoryObjectActionModel>();
+    if (Model.CanCopyContent)
+    {
+        fileActions.Add(new RepositoryObjectActionModel(
+            "Compare…", Href: Url.Page("/Repos/Compare", new { repoName = Model.RepoName, afterPath = Model.Path, afterRev = Model.Revision })));
+    }
     if (Model.CanEdit)
     {
         moreActions.Add(new RepositoryObjectActionModel(

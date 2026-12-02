@@ -141,6 +141,7 @@ builder.Services.AddSingleton<IAuthFilesWriter, AuthFilesWriter>();
 builder.Services.AddSingleton<ISvnRepositoryProvisioner, SvnRepositoryProvisioner>();
 builder.Services.AddSingleton<ISvnExporter, SvnExporter>();
 builder.Services.AddSingleton<ISvnLookClient, SvnLookClient>();
+builder.Services.AddSingleton<ITextDiff, SvnHub.Infrastructure.System.Native.SvnTextDiff>();
 builder.Services.AddSingleton<ISvnRepositoryWriter, SvnRepositoryWriter>();
 builder.Services.AddSingleton<SetupService>();
 builder.Services.AddSingleton<UserService>();

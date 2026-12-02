@@ -1,0 +1,133 @@
+@page "/repos/{repoName}/compare"
+@using SvnHub.App.System
+@model SvnHub.Web.Pages.Repos.CompareModel
+@{
+    ViewData["Title"] = $"Compare · {Model.RepoName}";
+    var kind = Model.IsFolderCompare ? "folder" : "file";
+}
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(
+    Model.RepoName, Model.AfterPath, Model.AfterRev, Model.AfterRev, Model.CanOpenSettings))
+
+<form method="get" class="compare-form mt-3" data-revisions-url="@Url.Page("/Repos/Compare", "Revisions", new { repoName = Model.RepoName })">
+    <h1 class="h6 mb-0">Compare @(kind)s</h1>
+    @if (Model.ExactPaths)
+    {
+        <input type="hidden" name="exactPaths" value="true" />
+    }
+    @foreach (var side in new[] { "Before", "After" })
+    {
+        var prefix = side.ToLowerInvariant();
+        var before = side == "Before";
+        <div class="compare-side">
+            <label class="small" for="@(prefix)Path">@side<span class="visually-hidden"> @kind path</span></label>
+            <div class="input-group input-group-sm flex-nowrap">
+                <input class="form-control" id="@(prefix)Path" name="@(prefix)Path" value="@(before ? Model.BeforePath : Model.AfterPath)" required />
+                <button type="button" class="btn btn-outline-secondary" data-browse-side="@prefix"
+                        aria-label="Browse @prefix @kind" aria-haspopup="dialog" hidden>Browse…</button>
+            </div>
+            <div class="input-group input-group-sm flex-nowrap compare-revision">
+                <label for="@(prefix)Rev"><span aria-hidden="true">r</span><span class="visually-hidden">@side revision</span></label>
+                <input class="form-control" type="number" id="@(prefix)Rev" name="@(prefix)Rev" value="@(before ? Model.BeforeRev : Model.AfterRev)"
+                       min="0" max="@Model.Head" required />
+                <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-revision-side="@prefix"
+                        aria-label="Choose @prefix revision" aria-expanded="false" aria-controls="@(prefix)Revisions" title="Choose revision" hidden></button>
+                <div class="dropdown-menu dropdown-menu-end" id="@(prefix)Revisions">
+                    <div class="px-3 pb-1 small text-body-secondary">Enter any revision from 0 to @Model.Head, or choose below.</div>
+                    <button type="button" class="dropdown-item" data-revision="@Model.Head">@($"r{Model.Head}") · HEAD</button>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-header">Recent @kind changes</div>
+                    <div class="compare-revision-list"></div>
+                </div>
+            </div>
+        </div>
+    }
+    <button class="btn btn-primary btn-sm" type="submit">Compare</button>
+</form>
+<dialog id="compare-browser" aria-labelledby="compare-browser-title" class="border rounded shadow p-3"
+        data-url="@Url.Page("/Repos/Compare", "Browse", new { repoName = Model.RepoName })" data-head="@Model.Head" data-kind="@kind">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h5 mb-0" id="compare-browser-title">Choose @kind</h2>
+        <form method="dialog"><button class="btn-close" aria-label="Close"></button></form>
+    </div>
+    <div class="d-flex gap-2 mb-2 flex-wrap">
+        <label>Revision<select class="form-select form-select-sm" id="browse-revision"></select></label>
+        <label class="flex-grow-1" hidden>Same @kind in
+            <select class="form-select form-select-sm" id="browse-location"></select>
+        </label>
+    </div>
+    <div class="d-flex align-items-center gap-2 border-bottom py-2">
+        <button class="btn btn-sm btn-outline-secondary" type="button" id="browse-up" disabled>Up</button>
+        <code id="browse-folder" class="text-break"></code>
+        @if (Model.IsFolderCompare)
+        {
+            <button class="btn btn-sm btn-primary ms-auto" type="button" id="browse-choose-folder" disabled>Choose this folder</button>
+        }
+    </div>
+    <div id="browse-entries" class="list-group list-group-flush overflow-auto"></div>
+    <div role="status" id="browse-status" class="small text-body-secondary"></div>
+</dialog>
+@if (Model.Notice != null)
+{
+    <p class="mt-3" role="status">@Model.Notice</p>
+}
+@if (Model.BeforeFile != null || Model.AfterFile != null)
+{
+    @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Patch, Model.RepoName, Model.BeforeFile, Model.AfterFile))
+}
+@if (Model.FolderChanges.Count > 0)
+{
+    <ul class="list-group mt-3" aria-label="Folder changes">
+        @foreach (var row in Model.FolderChanges)
+        {
+            var name = row.RelativePath.Length == 0 ? "." : row.RelativePath;
+            var color = row.Change switch { SvnTreeChange.Added => "success", SvnTreeChange.Deleted => "danger", _ => "secondary" };
+            <li class="list-group-item d-flex align-items-baseline gap-2 py-1">
+                <span class="badge text-bg-@color">@row.Change</span>
+                @if (row.IsDirectory || row.PropertiesOnly || RepositoryFileClassifier.IsKnownBinarySearchPath(row.RelativePath) || AltiumPreviewFileClassifier.IsPreviewablePath(row.RelativePath))
+                {
+                    <span class="text-break">@name@(row.IsDirectory ? "/" : "")</span>
+                }
+                else
+                {
+                    <a class="text-break" asp-page="/Repos/Compare" asp-route-repoName="@Model.RepoName"
+                       asp-route-beforePath="@(Model.BeforePath.TrimEnd('/') + "/" + name)" asp-route-beforeRev="@Model.BeforeRev"
+                       asp-route-afterPath="@(Model.AfterPath.TrimEnd('/') + "/" + name)" asp-route-afterRev="@Model.AfterRev"
+                       asp-route-exactPaths="true">@name</a>
+                }
+                @if (row.PropertiesOnly)
+                {
+                    <small class="text-body-secondary">Properties</small>
+                }
+            </li>
+        }
+    </ul>
+    @if (Model.ChangePages > 1)
+    {
+        string? PageUrl(int number) => Url.Page("/Repos/Compare", new { repoName = Model.RepoName,
+            beforePath = Model.BeforePath, beforeRev = Model.BeforeRev, afterPath = Model.AfterPath,
+            afterRev = Model.AfterRev, changePage = number, exactPaths = Model.ExactPaths ? (bool?)true : null });
+        <nav class="d-flex align-items-center gap-3 mt-2 small" aria-label="Folder changes pages">
+            @if (Model.ChangePage > 1)
+            {
+                <a href="@PageUrl(Model.ChangePage - 1)" rel="prev">Previous</a>
+            }
+            <span>Page @Model.ChangePage of @Model.ChangePages</span>
+            @if (Model.ChangePage < Model.ChangePages)
+            {
+                <a href="@PageUrl(Model.ChangePage + 1)" rel="next">Next</a>
+            }
+        </nav>
+    }
+}
+@section Head {
+    <link rel="stylesheet" href="~/lib/diff2html/diff2html.min.css" asp-append-version="true" />
+}
+@section Scripts {
+    <script src="~/js/compare-browser.js" asp-append-version="true"></script>
+    <script src="~/js/compare-revisions.js" asp-append-version="true"></script>
+    @if (!string.IsNullOrEmpty(Model.Patch))
+    {
+        <script src="~/lib/diff2html/diff2html.min.js" asp-append-version="true"></script>
+        <script src="~/js/text-compare.js" asp-append-version="true"></script>
+    }
+}

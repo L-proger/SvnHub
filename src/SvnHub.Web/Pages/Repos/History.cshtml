@@ -24,6 +24,14 @@ else
                 History <span class="mx-1">|</span> @Model.Rows.Count @(Model.Rows.Count == 1 ? "entry" : "entries")
             </h1>
             @await Html.PartialAsync("Shared/_RepositoryObjectNavigation", new RepositoryObjectNavigation(Model.RepoName, Model.Path, Model.IsDirectory, Model.ViewRevision))
+            @if (Model.Rows.Count >= 2)
+            {
+                <form id="history-compare" method="get" asp-page="/Repos/Compare" asp-route-repoName="@Model.RepoName" class="ms-auto" hidden>
+                    <input type="hidden" name="beforePath" />
+                    <input type="hidden" name="afterPath" />
+                    <button class="btn btn-sm btn-outline-secondary">Compare selected</button>
+                </form>
+            }
         </div>
         <div class="card-body p-0">
             @if (Model.Rows.Count == 0)
@@ -68,6 +76,19 @@ else
                                     </div>
                                 </div>
                                 <div class="d-flex align-items-center gap-2">
+                                    @if (Model.Rows.Count >= 2)
+                                    {
+                                        <span class="small text-nowrap" data-history-sides hidden>
+                                            @foreach (var side in new[] { "Before", "After" })
+                                            {
+                                                var before = side == "Before";
+                                                <label class="me-1">
+                                                    <input type="radio" form="history-compare" name="@(before ? "beforeRev" : "afterRev")"
+                                                           value="@r.Revision" data-path="@rowPath" checked="@(r == Model.Rows[before ? 1 : 0])" /> @side
+                                                </label>
+                                            }
+                                        </span>
+                                    }
                                     <a class="btn btn-sm btn-outline-secondary"
                                        title="View this path at this revision"
                                        asp-page="@openPage"
@@ -76,6 +97,8 @@ else
                                        asp-route-rev="@r.Revision">
                                         View
                                     </a>
+                                    <a class="btn btn-sm btn-outline-secondary" asp-page="/Repos/Compare" asp-route-repoName="@Model.RepoName"
+                                       asp-route-afterRev="@r.Revision" asp-route-afterPath="@rowPath">Compare with previous</a>
                                     <a class="btn btn-sm btn-outline-secondary"
                                        title="View changes to this path in this revision"
                                        asp-page="/Repos/Diff"
@@ -92,4 +115,11 @@ else
             }
         </div>
     </div>
+}
+
+@section Scripts {
+    @if (Model.Rows.Count >= 2)
+    {
+        <script src="~/js/history-compare.js" asp-append-version="true"></script>
+    }
 }

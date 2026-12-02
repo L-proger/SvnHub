@@ -1,0 +1,13 @@
+diff2html 3.5.0 (browser build)
+https://github.com/rtfpessoa/diff2html
+License: MIT, see LICENSE.md
+
+jsdiff
+https://github.com/kpdecker/jsdiff
+License: BSD-3-Clause, see LICENSE-jsdiff.txt
+
+Hogan
+https://github.com/ProfoundLogic/hogan.js-ProfoundLogic
+Copyright 2011 Twitter, Inc.
+Copyright 2012 Twitter, Inc.
+License: Apache-2.0, see LICENSE-hogan.txt
