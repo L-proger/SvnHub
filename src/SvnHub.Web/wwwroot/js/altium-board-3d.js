@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { OrbitControls } from '../lib/three/OrbitControls.js';
+import { BoardControls } from './altium-board-controls.js';
 import { studioEnvironment, studioLights, fitStudioShadows, applyStudioShadows, applyBoardOcclusion } from './altium-board-lighting.js';
 import { boardSurface, detailRect } from './altium-board-surface.js';
 import { importStepModels } from './altium-step-pool.js';
@@ -108,7 +108,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
     scene.add(assembly);
     const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
     camera.up.set(0, 1, 0);
-    const controls = new OrbitControls(camera, renderer.domElement);
+    const controls = new BoardControls(camera, renderer.domElement, assembly);
     let shadowsDirty = false;
     function render() {
         if (!stage.clientWidth || !stage.clientHeight) return;
@@ -221,7 +221,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
         reset(stage.dataset.side);
         onInteractive?.(reset);
         const { attachBoardProbe } = await import('./altium-board-probe.js');
-        detachProbe = attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, selectionPhase);
+        detachProbe = attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, selectionPhase, controls.pick);
         const materials = new Map();
         await importStepModels(data.models, data.bodies, (bodies, result) => {
             if (result.error) {

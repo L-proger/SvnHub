@@ -2,15 +2,12 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { isOnBoardLayer, onPick } from './altium-probe-geometry.js';
 import { componentShell, selectionAnimation } from './altium-board-selection.js';
 
-export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, phase) {
+export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, phase, pick) {
     const lifecycle = new AbortController();
     const animate = selectionAnimation(stage, phase, render, lifecycle.signal);
     const canvas = stage.querySelector('canvas');
-    const ray = new THREE.Raycaster();
     onPick(canvas, e => {
-        const r = canvas.getBoundingClientRect();
-        ray.setFromCamera(new THREE.Vector2(2*(e.clientX-r.left)/r.width-1, 1-2*(e.clientY-r.top)/r.height), camera);
-        const hit = ray.intersectObjects(assembly.children, true)[0];
+        const hit = pick(e);
         let object = hit?.object;
         while (object && object.userData.component == null) object = object.parent;
         const point = hit?.point;

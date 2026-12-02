@@ -83,7 +83,7 @@ configured as `SvnHub__McpAllowedOrigins__1`, `__2`, and so on.
 
 ## Altium PCB preview
 
-Open a `.PcbDoc` and select **3D** to load the assembly from the displayed SVN revision. Drag to orbit, right-drag to pan and scroll to zoom. **Top**, **Bottom** and **Reset view** frame the board. Switch back to **2D** to inspect the layout.
+Open a `.PcbDoc` and select **3D** to load the assembly from the displayed SVN revision. Left-click to select, left-drag to pan and scroll to zoom. Right-drag on the board or a component to orbit around the point under the cursor. **Top**, **Bottom** and **Reset view** frame the board. Switch back to **2D** to inspect the layout.
 
 The 3D view uses the board outline, drills, layer-stack thickness, artwork for both sides, extruded bodies and embedded STEP models. It applies saved colours and opacity and uses STEP surface finishes where available. A status message lists unresolved bodies.
 
