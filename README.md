@@ -3,6 +3,11 @@
 SvnHub is a lightweight web panel for managing Subversion repositories, users,
 groups, and Apache SVN auth files.
 
+SvnHub reads and writes repositories through the SvnFlux native Subversion libraries.
+The Windows x64 and Linux x64 packages are restored from `third_party/nuget` and
+included in the application output. The service account needs filesystem access
+to the repositories and execute permission for any configured commit hooks.
+
 ## Development Run
 
 ```sh

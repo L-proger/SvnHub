@@ -8,7 +8,6 @@ public static class RepositoryFileClassifier
     public const int SniffByteCount = 8192;
 
     private static readonly FileExtensionContentTypeProvider ContentTypeProvider = new();
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static string GuessLanguage(string path)
     {
@@ -234,6 +233,14 @@ public static class RepositoryFileClassifier
 
     public static bool LooksTextContent(ReadOnlySpan<byte> bytes) => !LooksBinary(bytes);
 
+    public static bool IsKnownBinarySearchPath(string path) =>
+        IsImagePath(path) || IsPdfPath(path) || IsSpreadsheetPath(path) ||
+        Path.GetExtension(path).ToLowerInvariant() is
+            ".zip" or ".7z" or ".rar" or ".gz" or ".bz2" or ".xz" or ".tar" or
+            ".exe" or ".dll" or ".so" or ".bin" or ".elf" or ".o" or ".a" or
+            ".mp3" or ".mp4" or ".avi" or ".mov" or ".webm" or
+            ".ods" or ".odt" or ".odp" or ".docx" or ".pptx" or ".sldprt" or ".sldasm";
+
     public static bool LooksBinary(ReadOnlySpan<byte> bytes)
     {
         var len = Math.Min(bytes.Length, SniffByteCount);
@@ -242,6 +249,12 @@ public static class RepositoryFileClassifier
             return false;
         }
 
+        // UTF-16 text commonly contains a zero byte in every code unit.
+        if (bytes is [0xff, 0xfe, ..] or [0xfe, 0xff, ..])
+        {
+            var encoding = bytes[0] == 0xff ? Encoding.Unicode : Encoding.BigEndianUnicode;
+            return encoding.GetString(bytes.Slice(2, (len - 2) & ~1)).Contains('\0');
+        }
         var suspiciousControlBytes = 0;
         for (var i = 0; i < len; i++)
         {
@@ -280,14 +293,7 @@ public static class RepositoryFileClassifier
             }
         }
 
-        try
-        {
-            return StrictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return Encoding.UTF8.GetString(bytes);
-        }
+        return Encoding.UTF8.GetString(bytes);
     }
 
     public static string DecodeUtf8(byte[] bytes) => DecodeText(bytes);

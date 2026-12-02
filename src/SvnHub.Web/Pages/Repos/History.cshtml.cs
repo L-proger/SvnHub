@@ -68,7 +68,8 @@ public sealed class HistoryModel : PageModel
             HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
             Revision = ResolveRevision(rev, HeadRevision);
             IsDirectory = await DetectIsDirectoryAsync(repo.LocalPath, Path, Revision, cancellationToken);
-            var history = await _svnlook.GetHistoryAsync(repo.LocalPath, Path, Revision, Limit, cancellationToken);
+            using var reader = _svnlook.OpenRevision(repo.LocalPath, Revision, cancellationToken);
+            var history = reader.History(Path, Limit);
 
             if (history.Count == 0)
             {
@@ -76,18 +77,13 @@ public sealed class HistoryModel : PageModel
                 return Page();
             }
 
-            const int concurrency = 4;
-            using var gate = new SemaphoreSlim(concurrency, concurrency);
             var now = DateTimeOffset.UtcNow;
 
-            async Task<HistoryRow> LoadOneAsync(SvnHistoryEntry entry)
+            HistoryRow LoadOne(SvnHistoryEntry entry)
             {
-                await gate.WaitAsync(cancellationToken);
                 try
                 {
-                    var dt = await _svnlook.GetRevisionDateAsync(repo.LocalPath, entry.Revision, cancellationToken);
-                    var log = await _svnlook.GetRevisionLogAsync(repo.LocalPath, entry.Revision, cancellationToken);
-                    var author = await _svnlook.GetRevisionAuthorAsync(repo.LocalPath, entry.Revision, cancellationToken);
+                    var (dt, log, author) = reader.Info(entry.Revision);
                     return new HistoryRow(
                         Revision: entry.Revision,
                         Author: string.IsNullOrWhiteSpace(author) ? null : author.Trim(),
@@ -97,7 +93,7 @@ public sealed class HistoryModel : PageModel
                         ChangedPath: entry.Path
                     );
                 }
-                catch
+                catch (InvalidOperationException)
                 {
                     return new HistoryRow(
                         Revision: entry.Revision,
@@ -108,13 +104,9 @@ public sealed class HistoryModel : PageModel
                         ChangedPath: entry.Path
                     );
                 }
-                finally
-                {
-                    gate.Release();
-                }
             }
 
-            Rows = await Task.WhenAll(history.Select(LoadOneAsync));
+            Rows = history.Select(LoadOne).ToArray();
         }
         catch (Exception ex)
         {

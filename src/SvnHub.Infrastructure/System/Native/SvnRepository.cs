@@ -1,0 +1,259 @@
+using System.Globalization;
+using SvnFlux.Subversion.Interop;
+using SvnHub.App.System;
+using SvnHub.Domain;
+using static SvnFlux.Subversion.Interop.libapr_1;
+using static SvnFlux.Subversion.Interop.libsvn_fs_1;
+using static SvnFlux.Subversion.Interop.libsvn_repos_1;
+using static SvnFlux.Subversion.Interop.libsvn_subr_1;
+using static SvnHub.Infrastructure.System.Native.SvnPool;
+
+namespace SvnHub.Infrastructure.System.Native;
+
+internal sealed unsafe class SvnRepository : ISvnRevisionReader
+{
+    internal SvnPool Pool { get; }
+    internal svn_repos_t* Handle { get; }
+    internal svn_fs_t* Fs { get; }
+    private readonly CancellationToken cancellation;
+    private svn_fs_root_t* root;
+    private long? youngest;
+
+    internal SvnRepository(string localPath, long? revision, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        this.cancellation = cancellation;
+        Pool = new SvnPool();
+        try
+        {
+            using var scratch = new SvnPool(Pool);
+            svn_repos_t* repository;
+            Check(svn_repos_open3(&repository, Pool.Utf8(LocalPath(localPath)), null, Pool.Handle, scratch.Handle));
+            Handle = repository;
+            Fs = svn_repos_fs(repository);
+            if (revision is < 0) throw new ArgumentOutOfRangeException(nameof(revision));
+            Revision = revision ?? YoungestRevision;
+        }
+        catch { Pool.Dispose(); throw; }
+    }
+
+    public long Revision { get; }
+    public long YoungestRevision => youngest ??= Youngest();
+    internal svn_opt_revision_value_t Number => RevisionValue(Revision);
+
+    internal svn_fs_root_t* Root
+    {
+        get
+        {
+            if (root == null)
+            {
+                svn_fs_root_t* result;
+                Check(svn_fs_revision_root(&result, Fs, Number.number, Pool.Handle));
+                root = result;
+            }
+            return root;
+        }
+    }
+
+    private long Youngest()
+    {
+        svn_opt_revision_value_t head;
+        Check(svn_fs_youngest_rev(&head.number, Fs, Pool.Handle));
+        return head.number;
+    }
+
+    internal string Uuid()
+    {
+        sbyte* uuid;
+        Check(svn_fs_get_uuid(Fs, &uuid, Pool.Handle));
+        return Text(uuid);
+    }
+
+    internal string RevisionProperty(string name)
+    {
+        using var scratch = new SvnPool(Pool);
+        svn_string_t* value;
+        Check(svn_fs_revision_prop2(&value, Fs, Number.number, scratch.Utf8(name), 1, scratch.Handle, scratch.Handle));
+        return Text(value);
+    }
+
+    internal DateTimeOffset Date() =>
+        DateTimeOffset.Parse(RevisionProperty("svn:date"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+
+    internal long FileSize(string path)
+    {
+        using var scratch = new SvnPool(Pool);
+        return FileSize(scratch.Utf8(RepositoryPath(path)), scratch);
+    }
+
+    private long FileSize(sbyte* path, SvnPool scratch)
+    {
+        svn_dirent_t entry;
+        Check(svn_fs_file_length(&entry.size, Root, path, scratch.Handle));
+        return entry.size;
+    }
+
+    public IReadOnlyList<SvnTreeEntry> ListTree(string path, bool recursive, bool includeSizes)
+    {
+        var rows = new List<SvnTreeEntry>();
+        var pending = new Stack<string>();
+        using var sizePool = includeSizes ? new SvnPool(Pool) : null;
+        pending.Push(RepositoryPath(path));
+        while (pending.TryPop(out var directory))
+        {
+            using var scratch = new SvnPool(Pool);
+            cancellation.ThrowIfCancellationRequested();
+            apr_hash_t* entries;
+            Check(svn_fs_dir_entries(&entries, Root, scratch.Utf8(directory), scratch.Handle));
+            for (var it = apr_hash_first(scratch.Handle, entries); it != null; it = apr_hash_next(it))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var entry = (svn_fs_dirent_t*)apr_hash_this_val(it);
+                var name = Text(entry->name);
+                var fullPath = directory == "/" ? "/" + name : directory + "/" + name;
+                var isDirectory = entry->kind == svn_node_kind_t.svn_node_dir;
+                long? size = null;
+                if (!isDirectory && sizePool != null)
+                {
+                    apr_pool_clear(sizePool.Handle);
+                    size = FileSize(sizePool.Utf8(fullPath), sizePool);
+                }
+                rows.Add(new(name, fullPath, isDirectory) { SizeBytes = size });
+                if (recursive && isDirectory) pending.Push(fullPath);
+            }
+        }
+        return recursive ? rows.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToArray()
+            : rows.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    public byte[] ReadFile(string path, int maxBytes, BinaryPrefixFilter? filter = null)
+        => ReadContents(path, Math.Max(0, maxBytes), filter);
+
+    internal byte[] ReadAll(string path) => ReadContents(path, long.MaxValue, null);
+
+    private byte[] ReadContents(string path, long limit, BinaryPrefixFilter? filter)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var scratch = new SvnPool(Pool);
+        var name = scratch.Utf8(RepositoryPath(path));
+        var size = checked((int)Math.Min(FileSize(name, scratch), limit));
+        if (size == 0) return [];
+        svn_stream_t* stream;
+        Check(svn_fs_file_contents(&stream, Root, name, scratch.Handle));
+        try
+        {
+            var prefixSize = filter == null ? 0 : Math.Clamp(filter.ByteCount, 0, size);
+            var prefix = new byte[prefixSize];
+            Read(stream, prefix);
+            if (filter != null && !filter.Accept(prefix)) return [];
+            if (size == prefixSize) return prefix;
+            var bytes = new byte[size];
+            prefix.CopyTo(bytes, 0);
+            Read(stream, bytes.AsSpan(prefixSize));
+            return bytes;
+        }
+        finally { Check(svn_stream_close(stream)); }
+    }
+
+    private void Read(svn_stream_t* stream, Span<byte> destination)
+    {
+        while (!destination.IsEmpty)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            nuint count = (nuint)Math.Min(destination.Length, 64 * 1024);
+            fixed (byte* buffer = destination)
+                Check(svn_stream_read_full(stream, (sbyte*)buffer, &count));
+            if (count == 0) throw new EndOfStreamException("Unexpected end of SVN file.");
+            destination = destination[(int)count..];
+        }
+    }
+
+    public long LastChangedRevision(string path) => History(path, 1)[0].Revision;
+
+    public SvnRevisionInfo Info(long revision)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var scratch = new SvnPool(Pool);
+        apr_hash_t* props;
+        Check(svn_fs_revision_proplist2(&props, Fs, RevisionValue(revision).number, 1, scratch.Handle, scratch.Handle));
+        var table = props;
+        string Get(string name) => Text((svn_string_t*)apr_hash_get(table, scratch.Utf8(name), -1));
+        return new(DateTimeOffset.Parse(Get("svn:date"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+            Get("svn:log").TrimEnd(), Get("svn:author").Trim());
+    }
+
+    public IReadOnlyList<SvnProperty> Properties(string path)
+    {
+        using var scratch = new SvnPool(Pool);
+        apr_hash_t* table;
+        Check(svn_fs_node_proplist(&table, Root, scratch.Utf8(RepositoryPath(path)), scratch.Handle));
+        var rows = new List<SvnProperty>();
+        for (var it = apr_hash_first(scratch.Handle, table); it != null; it = apr_hash_next(it))
+            rows.Add(new(Text((sbyte*)apr_hash_this_key(it)), Text((svn_string_t*)apr_hash_this_val(it))));
+        return rows.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal string? Property(string path, string name)
+    {
+        using var scratch = new SvnPool(Pool);
+        svn_string_t* value;
+        Check(svn_fs_node_prop(&value, Root, scratch.Utf8(RepositoryPath(path)), scratch.Utf8(name), scratch.Handle));
+        return value == null ? null : Text(value).TrimEnd('\r', '\n');
+    }
+
+    public IReadOnlyList<SvnHistoryEntry> History(string path, int limit)
+    {
+        using var scratch = new SvnPool(Pool);
+        svn_fs_history_t* history;
+        Check(svn_fs_node_history2(&history, Root, scratch.Utf8(RepositoryPath(path)), scratch.Handle, scratch.Handle));
+        var rows = new List<SvnHistoryEntry>();
+        var count = limit <= 0 ? 50 : Math.Min(limit, 500);
+        while (rows.Count < count)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Check(svn_fs_history_prev2(&history, history, 1, scratch.Handle, scratch.Handle));
+            if (history == null) break;
+            sbyte* name;
+            svn_opt_revision_value_t revision;
+            Check(svn_fs_history_location(&name, &revision.number, history, scratch.Handle));
+            rows.Add(new(revision.number, Text(name)));
+        }
+        return rows;
+    }
+
+    public IReadOnlyList<SvnChangedPath> ChangedPaths()
+    {
+        using var scratch = new SvnPool(Pool);
+        svn_fs_path_change_iterator_t* paths;
+        Check(svn_fs_paths_changed3(&paths, Root, scratch.Handle, scratch.Handle));
+        var changes = new List<SvnChangedPath>();
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            svn_fs_path_change3_t* change;
+            Check(svn_fs_path_change_get(&change, paths));
+            if (change == null) break;
+            var path = Text(&change->path);
+            if (change->change_kind == svn_fs_path_change_kind_t.svn_fs_path_change_replace)
+            {
+                // Existing index entries represent a replacement as a delete followed by an add.
+                changes.Add(new("D", path));
+                changes.Add(new("A", path));
+                continue;
+            }
+            if (change->change_kind == svn_fs_path_change_kind_t.svn_fs_path_change_reset ||
+                (change->change_kind == svn_fs_path_change_kind_t.svn_fs_path_change_modify &&
+                 change->text_mod == 0 && change->prop_mod == 0)) continue;
+            var action = change->change_kind switch
+            {
+                svn_fs_path_change_kind_t.svn_fs_path_change_add => "A",
+                svn_fs_path_change_kind_t.svn_fs_path_change_delete => "D",
+                _ => (change->text_mod != 0 ? "U" : "_") + (change->prop_mod != 0 ? "U" : "")
+            };
+            changes.Add(new(action, path));
+        }
+        return changes.OrderBy(c => c.Path, StringComparer.Ordinal).ToArray();
+    }
+
+    public void Dispose() => Pool.Dispose();
+}

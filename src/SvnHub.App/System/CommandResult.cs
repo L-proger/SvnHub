@@ -8,12 +8,3 @@ public sealed record CommandResult(
 {
     public bool IsSuccess => ExitCode == 0;
 }
-
-public sealed record CommandBinaryResult(
-    int ExitCode,
-    byte[] StandardOutput,
-    string StandardError
-)
-{
-    public bool IsSuccess => ExitCode == 0;
-}

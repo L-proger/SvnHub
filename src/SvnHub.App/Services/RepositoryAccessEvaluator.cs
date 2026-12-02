@@ -32,24 +32,28 @@ public static class RepositoryAccessEvaluator
 
     public sealed class EvaluationContext
     {
-        private readonly Guid _userId;
         private readonly PortalUserRoles _roles;
         private readonly bool _isActive;
         private readonly IReadOnlyDictionary<Guid, Repository> _repositories;
-        private readonly IReadOnlyDictionary<Guid, PermissionRule[]> _rulesByRepository;
-        private readonly HashSet<Guid> _groupIds;
+        private readonly Dictionary<Guid, Dictionary<string, (int Order, AccessLevel Access)>> _rulesByRepository = new();
+        private readonly Dictionary<Guid, HashSet<string>> _partiallyReadable = new();
 
         internal EvaluationContext(PortalState state, Guid userId)
         {
-            _userId = userId;
             var user = state.Users.FirstOrDefault(candidate => candidate.Id == userId);
             _roles = user?.Roles ?? PortalUserRoles.None;
             _isActive = user?.IsActive == true;
             _repositories = state.Repositories.ToDictionary(repository => repository.Id);
-            _rulesByRepository = state.PermissionRules
-                .GroupBy(rule => rule.RepositoryId)
-                .ToDictionary(group => group.Key, group => group.ToArray());
-            _groupIds = ExpandGroupIdsForUser(state, userId).ToHashSet();
+            if (!_isActive || _roles.HasFlag(PortalUserRoles.Owner)) return;
+            var groupIds = ExpandGroupIdsForUser(state, userId).ToHashSet();
+            var order = 0;
+            foreach (var rule in state.PermissionRules)
+            {
+                if (!AppliesTo(rule, userId, groupIds)) continue;
+                if (!_rulesByRepository.TryGetValue(rule.RepositoryId, out var paths))
+                    _rulesByRepository[rule.RepositoryId] = paths = new(StringComparer.Ordinal);
+                paths[rule.Path] = (++order, rule.Access);
+            }
         }
 
         public AccessLevel GetAccess(Guid repositoryId, string path)
@@ -61,13 +65,49 @@ public static class RepositoryAccessEvaluator
                 return AccessLevel.None;
             }
 
-            return EvaluateAccess(
-                repository,
-                _roles,
-                _userId,
-                _groupIds,
-                path,
-                _rulesByRepository.GetValueOrDefault(repositoryId) ?? []);
+            if (_roles.HasFlag(PortalUserRoles.Owner)) return AccessLevel.Write;
+            var access = GetInheritedAccess(repository, _roles);
+            if (!_rulesByRepository.TryGetValue(repositoryId, out var rules)) return access;
+            // The last matching rule wins, including when a parent rule was added later.
+            var order = 0;
+            for (var current = NormalizePath(path); ; current = ParentPath(current))
+            {
+                if (rules.TryGetValue(current, out var rule) && rule.Order > order)
+                    (order, access) = rule;
+                if (current == "/") return access;
+            }
+        }
+
+        public bool CanReadSubtree(Guid repositoryId, string path)
+        {
+            if (GetAccess(repositoryId, path) < AccessLevel.Read) return false;
+            if (_roles.HasFlag(PortalUserRoles.Owner) || !_rulesByRepository.TryGetValue(repositoryId, out var rules))
+                return true;
+
+            if (!_partiallyReadable.TryGetValue(repositoryId, out var ancestors))
+            {
+                ancestors = new(StringComparer.Ordinal);
+                // Below a readable path, access can become None only at an effective deny rule.
+                // Resolve its effective value so later grants retain their normal precedence.
+                foreach (var (denied, rule) in rules)
+                {
+                    if (rule.Access != AccessLevel.None || GetAccess(repositoryId, denied) >= AccessLevel.Read) continue;
+                    var parent = denied;
+                    while (parent != "/")
+                    {
+                        parent = ParentPath(parent);
+                        if (!ancestors.Add(parent)) break;
+                    }
+                }
+                _partiallyReadable.Add(repositoryId, ancestors);
+            }
+            return !ancestors.Contains(NormalizePath(path));
+        }
+
+        private static string ParentPath(string path)
+        {
+            var slash = path.LastIndexOf('/');
+            return slash > 0 ? path[..slash] : "/";
         }
     }
 
@@ -90,27 +130,22 @@ public static class RepositoryAccessEvaluator
         foreach (var rule in rules)
         {
             if (rule.RepositoryId != repository.Id ||
-                rule.Access is not (AccessLevel.None or AccessLevel.Read or AccessLevel.Write) ||
+                !AppliesTo(rule, userId, groupIds) ||
                 !IsPathUnder(normalized, rule.Path))
             {
                 continue;
             }
 
-            var subjectMatches = rule.SubjectType switch
-            {
-                SubjectType.User => rule.SubjectId == userId,
-                SubjectType.Group => groupIds.Contains(rule.SubjectId),
-                _ => false,
-            };
-
-            if (subjectMatches)
-            {
-                access = rule.Access;
-            }
+            access = rule.Access;
         }
 
         return access;
     }
+
+    private static bool AppliesTo(PermissionRule rule, Guid userId, HashSet<Guid> groupIds)
+        => rule.Access is AccessLevel.None or AccessLevel.Read or AccessLevel.Write &&
+           (rule.SubjectType == SubjectType.User && rule.SubjectId == userId ||
+            rule.SubjectType == SubjectType.Group && groupIds.Contains(rule.SubjectId));
 
     private static AccessLevel GetInheritedAccess(Repository repo, PortalUserRoles roles)
     {
@@ -184,7 +219,7 @@ public static class RepositoryAccessEvaluator
             return "/";
         }
 
-        var p = path.Trim();
+        var p = path;
         if (!p.StartsWith('/'))
         {
             p = "/" + p;

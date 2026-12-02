@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Buffers;
 using Microsoft.AspNetCore.Authorization;
@@ -37,7 +38,7 @@ public sealed class TreeModel : PageModel
     private readonly ISvnLookClient _svnlook;
     private readonly ISvnRepositoryWriter _svnWriter;
     private readonly SettingsService _settings;
-    private readonly ICommandRunner _runner;
+    private readonly ISvnExporter _exporter;
     private readonly SvnHubOptions _options;
     private readonly RepositoryExternalReferenceService _externalReferences;
 
@@ -48,7 +49,7 @@ public sealed class TreeModel : PageModel
         ISvnLookClient svnlook,
         ISvnRepositoryWriter svnWriter,
         SettingsService settings,
-        ICommandRunner runner,
+        ISvnExporter exporter,
         SvnHubOptions options,
         RepositoryExternalReferenceService externalReferences)
     {
@@ -58,7 +59,7 @@ public sealed class TreeModel : PageModel
         _svnlook = svnlook;
         _svnWriter = svnWriter;
         _settings = settings;
-        _runner = runner;
+        _exporter = exporter;
         _options = options;
         _externalReferences = externalReferences;
     }
@@ -75,6 +76,7 @@ public sealed class TreeModel : PageModel
     public ISet<string> DeletablePaths { get; private set; } = new HashSet<string>(StringComparer.Ordinal);
     public ISet<string> ZipPaths { get; private set; } = new HashSet<string>(StringComparer.Ordinal);
     public bool CanWriteHere { get; private set; }
+    public bool CanDownloadZip { get; private set; }
     public bool CanWriteActions { get; private set; }
     public bool CanOpenSettings { get; private set; }
     public int DirectoryCount { get; private set; }
@@ -124,26 +126,28 @@ public sealed class TreeModel : PageModel
 
         Labels = RepositoryLabels.Normalize(repo.Labels);
 
-        if (_access.GetAccess(userId.Value, repo.Id, Path) < AccessLevel.Read)
+        var permissions = _access.CreateEvaluationContext(userId.Value);
+        var folderAccess = permissions.GetAccess(repo.Id, Path);
+        if (folderAccess < AccessLevel.Read)
         {
             return Forbid();
         }
 
         CanOpenSettings = _management.CanAdminRepository(userId.Value, repo.Id);
-        CanWriteHere = _access.GetAccess(userId.Value, repo.Id, Path) >= AccessLevel.Write;
+        CanWriteHere = folderAccess >= AccessLevel.Write;
+        CanDownloadZip = permissions.CanReadSubtree(repo.Id, Path);
         CanWriteActions = CanWriteHere && rev is null;
-
-        IReadOnlyList<SvnTreeEntry>? preloadedEntries = null;
 
         try
         {
             HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
             Revision = ResolveRevision(rev, HeadRevision);
+            var children = await _svnlook.ListTreeAsync(repo.LocalPath, Path, Revision, cancellationToken);
+            Entries = children.Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read).ToArray();
             if (defaultPath && Path == "/")
             {
-                preloadedEntries = await _svnlook.ListTreeAsync(repo.LocalPath, Path, Revision, cancellationToken);
-                var trunkPath = GetDefaultTrunkPath(preloadedEntries);
-                if (trunkPath is not null && _access.GetAccess(userId.Value, repo.Id, trunkPath) >= AccessLevel.Read)
+                var trunkPath = GetDefaultTrunkPath(Entries);
+                if (trunkPath is not null)
                 {
                     return rev is null
                         ? RedirectToPage(new { repoName, path = RoutePath(trunkPath) })
@@ -153,23 +157,22 @@ public sealed class TreeModel : PageModel
 
             await LoadIncomingSummaryAsync(repo.Id, userId.Value, cancellationToken);
 
-            Entries = preloadedEntries ?? await _svnlook.ListTreeAsync(repo.LocalPath, Path, Revision, cancellationToken);
             DirectoryCount = Entries.Count(e => e.IsDirectory);
             FileCount = Entries.Count(e => !e.IsDirectory);
-            var entryRows = await LoadRowsAsync(repo.LocalPath, Entries, Revision, cancellationToken);
-            var externalRows = await LoadExternalRowsAsync(repo, Revision, cancellationToken);
+            var entryRows = LoadRows(repo.LocalPath, Entries, Revision, cancellationToken);
+            var externalRows = await LoadExternalRowsAsync(repo, Revision, permissions, cancellationToken);
             ExternalCount = externalRows.Count;
             Rows = MergeRows(entryRows, externalRows);
 
             DeletablePaths = CanWriteActions
                 ? Entries
-                    .Where(e => _access.GetAccess(userId.Value, repo.Id, e.Path) >= AccessLevel.Write)
+                    .Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Write)
                     .Select(e => e.Path)
                     .ToHashSet(StringComparer.Ordinal)
                 : new HashSet<string>(StringComparer.Ordinal);
 
             ZipPaths = Entries
-                .Where(e => e.IsDirectory && _access.GetAccess(userId.Value, repo.Id, e.Path) >= AccessLevel.Read)
+                .Where(e => e.IsDirectory && permissions.CanReadSubtree(repo.Id, e.Path))
                 .Select(e => e.Path)
                 .ToHashSet(StringComparer.Ordinal);
 
@@ -207,7 +210,7 @@ public sealed class TreeModel : PageModel
                         ReadmeHtml = MarkdownRenderer.Render(readmeText, repoName, readme.Path, rev);
                         ReadmePath = readme.Path;
                         HasReadme = true;
-                        CanEditReadme = CanWriteActions && _access.GetAccess(userId.Value, repo.Id, readme.Path) >= AccessLevel.Write;
+                        CanEditReadme = CanWriteActions && permissions.GetAccess(repo.Id, readme.Path) >= AccessLevel.Write;
                     }
                 }
             }
@@ -221,6 +224,48 @@ public sealed class TreeModel : PageModel
         }
 
         return Page();
+    }
+
+    public async Task<IActionResult> OnGetFilePathsAsync(string repoName, string? path, long rev, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (AccessService.GetUserIdFromClaimsPrincipal(User) is not Guid userId)
+        {
+            return Forbid();
+        }
+
+        var repo = _repos.FindByName(repoName);
+        if (repo is null || !repo.IsAvailable)
+        {
+            return NotFound();
+        }
+
+        var access = _access.CreateEvaluationContext(userId);
+        if (access.GetAccess(repo.Id, Normalize(path)) < AccessLevel.Read)
+        {
+            return Forbid();
+        }
+
+        if (!ModelState.IsValid || rev <= 0 || rev > await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken))
+        {
+            return BadRequest();
+        }
+
+        var timer = Stopwatch.StartNew();
+        var entries = await _svnlook.ListTreeRecursiveAsync(repo.LocalPath, "/", rev, cancellationToken);
+        var enumerationMs = timer.ElapsedMilliseconds;
+        var paths = new List<string>();
+        foreach (var entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!entry.IsDirectory && access.GetAccess(repo.Id, entry.Path) >= AccessLevel.Read)
+            {
+                paths.Add(entry.Path.TrimStart('/'));
+            }
+        }
+
+        Response.Headers["Server-Timing"] = $"svn_tree;dur={enumerationMs}, permissions;dur={timer.ElapsedMilliseconds - enumerationMs}";
+        return new JsonResult(paths);
     }
 
     private async Task LoadIncomingSummaryAsync(
@@ -298,7 +343,7 @@ public sealed class TreeModel : PageModel
         return normalizedPath == "/" ? "/trunk" : normalizedPath;
     }
 
-    private async Task<IReadOnlyList<TreeRow>> LoadRowsAsync(
+    private IReadOnlyList<TreeRow> LoadRows(
         string repoLocalPath,
         IReadOnlyList<SvnTreeEntry> entries,
         long headRevision,
@@ -309,81 +354,32 @@ public sealed class TreeModel : PageModel
             return Array.Empty<TreeRow>();
         }
 
-        const int concurrency = 4;
-        using var gate = new SemaphoreSlim(concurrency, concurrency);
-
-        async Task<(SvnTreeEntry Entry, long? LastRev)> LoadLastRevAsync(SvnTreeEntry entry)
-        {
-            await gate.WaitAsync(cancellationToken);
-            try
-            {
-                var r = await _svnlook.GetLastChangedRevisionAsync(repoLocalPath, entry.Path, headRevision, cancellationToken);
-                return (entry, r);
-            }
-            catch
-            {
-                return (entry, null);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }
-
-        var lastRevResults = await Task.WhenAll(entries.Select(LoadLastRevAsync));
-        var lastRevByPath = lastRevResults
-            .Where(x => x.LastRev is not null)
-            .ToDictionary(x => x.Entry.Path, x => x.LastRev!.Value, StringComparer.Ordinal);
-
-        var uniqueRevs = lastRevByPath.Values.Distinct().ToArray();
+        using var reader = _svnlook.OpenRevision(repoLocalPath, headRevision, cancellationToken);
+        var metadata = new Dictionary<long, SvnRevisionInfo>();
         var now = DateTimeOffset.UtcNow;
-
-        async Task<(long Rev, DateTimeOffset? Date, string? Log, string? Author)> LoadRevInfoAsync(long rev)
+        return entries.Select(entry =>
         {
-            await gate.WaitAsync(cancellationToken);
+            long? lastRev = null;
             try
             {
-                var dt = await _svnlook.GetRevisionDateAsync(repoLocalPath, rev, cancellationToken);
-                var log = await _svnlook.GetRevisionLogAsync(repoLocalPath, rev, cancellationToken);
-                var author = await _svnlook.GetRevisionAuthorAsync(repoLocalPath, rev, cancellationToken);
-                return (rev, dt, log, author);
+                lastRev = reader.LastChangedRevision(entry.Path);
+                if (!metadata.TryGetValue(lastRev.Value, out var info))
+                    metadata[lastRev.Value] = info = reader.Info(lastRev.Value);
+                return new TreeRow(entry, CommitMessageFormatter.FirstLine(info.Log),
+                    string.IsNullOrWhiteSpace(info.Author) ? null : info.Author,
+                    IndexModel.FormatUpdatedAgo(info.Date, now), info.Date, lastRev.Value);
             }
-            catch
+            catch (InvalidOperationException)
             {
-                return (rev, null, null, null);
+                return new TreeRow(entry, null, null, null, null, lastRev);
             }
-            finally
-            {
-                gate.Release();
-            }
-        }
-
-        var revInfos = await Task.WhenAll(uniqueRevs.Select(LoadRevInfoAsync));
-        var revInfoByRev = revInfos.ToDictionary(
-            x => x.Rev,
-            x => (x.Date, x.Log, x.Author),
-            comparer: EqualityComparer<long>.Default);
-
-        return entries.Select(e =>
-        {
-            if (!lastRevByPath.TryGetValue(e.Path, out var lastRev))
-            {
-                return new TreeRow(e, null, null, null, null, null);
-            }
-
-            revInfoByRev.TryGetValue(lastRev, out var info);
-
-            var age = info.Date is null ? null : IndexModel.FormatUpdatedAgo(info.Date.Value, now);
-            var msg = CommitMessageFormatter.FirstLine(info.Log);
-            var author = string.IsNullOrWhiteSpace(info.Author) ? null : info.Author.Trim();
-
-            return new TreeRow(e, msg, author, age, info.Date, lastRev);
         }).ToArray();
     }
 
     private async Task<IReadOnlyList<TreeRow>> LoadExternalRowsAsync(
         Repository repo,
         long revision,
+        RepositoryAccessEvaluator.EvaluationContext permissions,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<SvnProperty> properties;
@@ -414,6 +410,12 @@ public sealed class TreeModel : PageModel
             }
 
             var virtualPath = external.ResolvedPath ?? CombineRepoPath(Path, link.DisplayName);
+            if (permissions.GetAccess(repo.Id, virtualPath) < AccessLevel.Read) continue;
+            if (link.IsInternal)
+            {
+                var target = knownRepositories.FirstOrDefault(r => string.Equals(r.Name, link.TargetRepoName, StringComparison.OrdinalIgnoreCase));
+                if (target == null || permissions.GetAccess(target.Id, link.TargetPath!) < AccessLevel.Read) continue;
+            }
             var virtualEntry = new SvnTreeEntry("@" + link.DisplayName, virtualPath, true);
             var targetLabel = link.IsInternal
                 ? $"{link.TargetRepoName}{(link.TargetPath == "/" ? "" : link.TargetPath)}"
@@ -777,9 +779,14 @@ public sealed class TreeModel : PageModel
             ? root
             : root + System.IO.Path.DirectorySeparatorChar;
 
-        return destination.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase)
-            ? destination
-            : null;
+        if (!destination.StartsWith(rootWithSeparator, OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return null;
+        for (var current = destination; current.Length > root.Length; current = System.IO.Path.GetDirectoryName(current)!)
+        {
+            var attributes = new FileInfo(current).Attributes;
+            if (attributes != (FileAttributes)(-1) && attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+        }
+        return destination;
     }
 
     private static string CombineRepoPath(string baseDir, string rel)
@@ -1104,7 +1111,7 @@ public sealed class TreeModel : PageModel
                 // Nested directories should treat this new directory as existing (but empty) during planning.
                 cache[dir] = Array.Empty<SvnTreeEntry>();
 
-                // Update cache so nested dirs can see their parent as existing without extra svnlook calls.
+                // Update cache so nested dirs can see their parent as existing without rereading the repository.
                 if (cache.TryGetValue(parent, out var cached))
                 {
                     cache[parent] = cached.Concat([new SvnTreeEntry(name, dir, true)]).ToArray();
@@ -1145,7 +1152,8 @@ public sealed class TreeModel : PageModel
             return NotFound();
         }
 
-        if (_access.GetAccess(userId.Value, repo.Id, Path) < AccessLevel.Read)
+        var permissions = _access.CreateEvaluationContext(userId.Value);
+        if (!permissions.CanReadSubtree(repo.Id, Path))
         {
             return Forbid();
         }
@@ -1179,35 +1187,22 @@ public sealed class TreeModel : PageModel
             }
         }
 
-        var repoRootUri = new Uri(System.IO.Path.GetFullPath(repo.LocalPath) + System.IO.Path.DirectorySeparatorChar);
-        var rel = NormalizeRepoRelativePath(Path);
-        if (Path != "/" && string.IsNullOrWhiteSpace(rel))
-        {
-            return BadRequest("Invalid path.");
-        }
-
-        var targetUrl = Path == "/"
-            ? repoRootUri.AbsoluteUri
-            : new Uri(repoRootUri, rel).AbsoluteUri;
-
         var exportDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"svnhub-export-{Guid.NewGuid():N}");
         try
         {
-            var export = await _runner.RunAsync(
-                _options.SvnCommand,
-                ["export", "--non-interactive", "--quiet", "--ignore-externals", "-r", effectiveRev.ToString(), targetUrl, exportDir],
-                cancellationToken);
-
-            if (!export.IsSuccess)
+            try
             {
-                return BadRequest($"svn export failed (exit {export.ExitCode}): {export.StandardError}".Trim());
+                await _exporter.ExportLocalAsync(repo.LocalPath, Path, effectiveRev, exportDir, false, cancellationToken);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(ex.Message);
             }
 
             var externalNotes = new List<string>();
-            await ExportZipExternalsAsync(repo, Path, effectiveRev, userId.Value, exportDir, externalNotes, cancellationToken);
-            if (externalNotes.Count > 0)
+            await ExportZipExternalsAsync(repo, Path, effectiveRev, permissions, exportDir, externalNotes, cancellationToken);
+            if (externalNotes.Count > 0 && GetSafeExportDestination(exportDir, "SVNHUB-EXTERNALS.txt") is { } manifestPath)
             {
-                var manifestPath = System.IO.Path.Combine(exportDir, "SVNHUB-EXTERNALS.txt");
                 await System.IO.File.WriteAllLinesAsync(
                     manifestPath,
                     [
@@ -1228,7 +1223,11 @@ public sealed class TreeModel : PageModel
             using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
             {
                 // Add empty directories explicitly.
-                foreach (var dir in Directory.EnumerateDirectories(exportDir, "*", SearchOption.AllDirectories))
+                var filesInExport = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+                };
+                foreach (var dir in Directory.EnumerateDirectories(exportDir, "*", filesInExport))
                 {
                     if (Directory.EnumerateFileSystemEntries(dir).Any())
                     {
@@ -1239,7 +1238,7 @@ public sealed class TreeModel : PageModel
                     archive.CreateEntry(relDir);
                 }
 
-                foreach (var file in Directory.EnumerateFiles(exportDir, "*", SearchOption.AllDirectories))
+                foreach (var file in Directory.EnumerateFiles(exportDir, "*", filesInExport))
                 {
                     var relFile = archiveRootName + "/" + System.IO.Path.GetRelativePath(exportDir, file).Replace('\\', '/');
                     var entry = archive.CreateEntry(relFile, CompressionLevel.Fastest);
@@ -1272,12 +1271,13 @@ public sealed class TreeModel : PageModel
         Repository sourceRepo,
         string exportRootPath,
         long sourceRevision,
-        Guid userId,
+        RepositoryAccessEvaluator.EvaluationContext permissions,
         string exportDir,
         List<string> notes,
         CancellationToken cancellationToken)
     {
-        var directories = await GetDirectoriesForExternalScanAsync(sourceRepo, exportRootPath, sourceRevision, notes, cancellationToken);
+        using var reader = _svnlook.OpenRevision(sourceRepo.LocalPath, sourceRevision, cancellationToken);
+        var directories = GetDirectoriesForExternalScan(reader, exportRootPath, notes);
         if (directories.Count == 0)
         {
             return;
@@ -1292,7 +1292,7 @@ public sealed class TreeModel : PageModel
             IReadOnlyList<SvnProperty> properties;
             try
             {
-                properties = await _svnlook.GetPropertiesAsync(sourceRepo.LocalPath, directory, sourceRevision, cancellationToken);
+                properties = reader.Properties(directory);
             }
             catch (Exception ex)
             {
@@ -1316,7 +1316,7 @@ public sealed class TreeModel : PageModel
                     svnBaseUrls,
                     svnBaseUrl,
                     external,
-                    userId,
+                    permissions,
                     exportDir,
                     notes,
                     cancellationToken);
@@ -1324,12 +1324,8 @@ public sealed class TreeModel : PageModel
         }
     }
 
-    private async Task<IReadOnlyList<string>> GetDirectoriesForExternalScanAsync(
-        Repository sourceRepo,
-        string exportRootPath,
-        long sourceRevision,
-        List<string> notes,
-        CancellationToken cancellationToken)
+    private static IReadOnlyList<string> GetDirectoriesForExternalScan(
+        ISvnRevisionReader reader, string exportRootPath, List<string> notes)
     {
         var directories = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -1339,9 +1335,9 @@ public sealed class TreeModel : PageModel
         IReadOnlyList<SvnTreeEntry> entries;
         try
         {
-            entries = await _svnlook.ListTreeRecursiveAsync(sourceRepo.LocalPath, exportRootPath, sourceRevision, cancellationToken);
+            entries = reader.ListTree(exportRootPath, recursive: true, includeSizes: false);
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex)
         {
             notes.Add($"{exportRootPath}: could not scan nested directories for svn:externals: {ex.Message}");
             return directories.ToArray();
@@ -1367,7 +1363,7 @@ public sealed class TreeModel : PageModel
         IReadOnlyList<string> svnBaseUrls,
         string svnBaseUrl,
         SvnExternalDefinition external,
-        Guid userId,
+        RepositoryAccessEvaluator.EvaluationContext permissions,
         string exportDir,
         List<string> notes,
         CancellationToken cancellationToken)
@@ -1398,8 +1394,6 @@ public sealed class TreeModel : PageModel
             Directory.CreateDirectory(destinationParent);
         }
 
-        Directory.CreateDirectory(destinationPath);
-
         var externalRevision = TryParseRevision(external.Revision) ?? TryParseRevision(external.PegRevision);
         var internalTarget = TryResolveInternalExternalTarget(sourceRepo.Name, knownRepositories, svnBaseUrls, external);
         if (internalTarget is not null)
@@ -1407,7 +1401,7 @@ public sealed class TreeModel : PageModel
             await ExportInternalZipExternalAsync(
                 internalTarget.Value,
                 externalRevision,
-                userId,
+                permissions,
                 destinationRelativePath,
                 destinationPath,
                 notes,
@@ -1429,7 +1423,7 @@ public sealed class TreeModel : PageModel
     private async Task ExportInternalZipExternalAsync(
         (string RepoName, string Path) target,
         long? externalRevision,
-        Guid userId,
+        RepositoryAccessEvaluator.EvaluationContext permissions,
         string destinationRelativePath,
         string destinationPath,
         List<string> notes,
@@ -1442,9 +1436,9 @@ public sealed class TreeModel : PageModel
             return;
         }
 
-        if (_access.GetAccess(userId, targetRepo.Id, target.Path) < AccessLevel.Read)
+        if (!permissions.CanReadSubtree(targetRepo.Id, target.Path))
         {
-            notes.Add($"{destinationRelativePath}: skipped because current user has no Read access to {targetRepo.Name}{target.Path}.");
+            notes.Add($"{destinationRelativePath}: skipped because the full external is not readable.");
             return;
         }
 
@@ -1459,16 +1453,8 @@ public sealed class TreeModel : PageModel
             return;
         }
 
-        var repoRootUri = new Uri(System.IO.Path.GetFullPath(targetRepo.LocalPath) + System.IO.Path.DirectorySeparatorChar);
-        var rel = NormalizeRepoRelativePath(target.Path);
-        var targetUrl = target.Path == "/"
-            ? repoRootUri.AbsoluteUri
-            : new Uri(repoRootUri, rel).AbsoluteUri;
-
         await RunExternalExportAsync(
-            targetUrl,
-            revision,
-            destinationPath,
+            token => _exporter.ExportLocalAsync(targetRepo.LocalPath, target.Path, revision, destinationPath, true, token),
             destinationRelativePath,
             notes,
             cancellationToken);
@@ -1494,55 +1480,30 @@ public sealed class TreeModel : PageModel
         }
 
         await RunExternalExportAsync(
-            uri.ToString(),
-            externalRevision,
-            destinationPath,
+            token => _exporter.ExportPublicAsync(uri, externalRevision, destinationPath, token),
             destinationRelativePath,
             notes,
             cancellationToken);
     }
 
-    private async Task RunExternalExportAsync(
-        string targetUrl,
-        long? revision,
-        string destinationPath,
+    private static async Task RunExternalExportAsync(
+        Func<CancellationToken, Task> export,
         string destinationRelativePath,
         List<string> notes,
         CancellationToken cancellationToken)
     {
-        var args = new List<string>
-        {
-            "export",
-            "--non-interactive",
-            "--quiet",
-            "--ignore-externals",
-            "--force",
-        };
-
-        if (revision is not null)
-        {
-            args.AddRange(["-r", revision.Value.ToString()]);
-        }
-
-        args.Add(targetUrl);
-        args.Add(destinationPath);
-
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ExternalZipExportTimeout);
 
         try
         {
-            var result = await _runner.RunAsync(_options.SvnCommand, args, timeout.Token);
-            if (!result.IsSuccess)
-            {
-                notes.Add($"{destinationRelativePath}: external export failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
-            }
+            await export(timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             notes.Add($"{destinationRelativePath}: external export timed out after {ExternalZipExportTimeout.TotalSeconds:0} seconds.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             notes.Add($"{destinationRelativePath}: external export failed: {ex.Message}");
         }

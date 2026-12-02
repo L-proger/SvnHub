@@ -170,7 +170,7 @@ public sealed partial class SvnHubMcpTools
         Destructive = false,
         OpenWorld = false)]
     [Description("Get recent SVN history for a repository path.")]
-    public static async Task<IReadOnlyList<McpHistoryEntry>> GetHistoryAsync(
+    public static Task<IReadOnlyList<McpHistoryEntry>> GetHistoryAsync(
         [Description("Repository name.")] string repoName,
         [Description("Repository path. Use / for root.")] string? path,
         [Description("Maximum history entries. Defaults to 50 and caps at 100.")] int? limit,
@@ -185,9 +185,9 @@ public sealed partial class SvnHubMcpTools
         var normalizedPath = NormalizePath(path);
         RequireRead(access, userId, repo, normalizedPath);
 
-        var head = await svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
+        using var reader = svnlook.OpenRevision(repo.LocalPath, null, cancellationToken);
         var take = Math.Clamp(limit ?? 50, 1, 100);
-        var history = await svnlook.GetHistoryAsync(repo.LocalPath, normalizedPath, head, take, cancellationToken);
+        var history = reader.History(normalizedPath, take);
 
         var rows = new List<McpHistoryEntry>(history.Count);
         foreach (var entry in history)
@@ -198,11 +198,12 @@ public sealed partial class SvnHubMcpTools
 
             try
             {
-                date = await svnlook.GetRevisionDateAsync(repo.LocalPath, entry.Revision, cancellationToken);
-                author = NullIfWhiteSpace(await svnlook.GetRevisionAuthorAsync(repo.LocalPath, entry.Revision, cancellationToken));
-                message = FirstLineOrNull(await svnlook.GetRevisionLogAsync(repo.LocalPath, entry.Revision, cancellationToken));
+                var info = reader.Info(entry.Revision);
+                date = info.Date;
+                author = NullIfWhiteSpace(info.Author);
+                message = FirstLineOrNull(info.Log);
             }
-            catch
+            catch (InvalidOperationException)
             {
                 // Keep the history row even when extra revision metadata is unavailable.
             }
@@ -210,7 +211,7 @@ public sealed partial class SvnHubMcpTools
             rows.Add(new McpHistoryEntry(entry.Revision, entry.Path, date, author, message));
         }
 
-        return rows;
+        return Task.FromResult<IReadOnlyList<McpHistoryEntry>>(rows);
     }
 
     [McpServerTool(
@@ -238,7 +239,8 @@ public sealed partial class SvnHubMcpTools
         var userId = GetCurrentUserId(httpContextAccessor);
         var repo = GetRepository(repositories, repoName);
         var normalizedPath = NormalizePath(path);
-        RequireRead(access, userId, repo, normalizedPath);
+        if (!access.CreateEvaluationContext(userId).CanReadSubtree(repo.Id, normalizedPath))
+            throw new UnauthorizedAccessException("Read access denied.");
 
         var head = await svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
         if (revision > head)

@@ -666,7 +666,7 @@ public sealed class RepositoryService
             {
                 if (scan.UnverifiedRepositoryPaths.Contains(Path.GetFullPath(repository.LocalPath)))
                 {
-                    // A transient svnlook failure is not evidence that the
+                    // A transient repository read failure is not evidence that the
                     // repository disappeared. Keep its previous availability.
                     continue;
                 }

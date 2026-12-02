@@ -269,18 +269,17 @@ public sealed class RepositoryIndexService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var date = await _svnlook.GetRevisionDateAsync(repository.LocalPath, revisionNumber, cancellationToken);
-            var author = await _svnlook.GetRevisionAuthorAsync(repository.LocalPath, revisionNumber, cancellationToken);
-            var message = await _svnlook.GetRevisionLogAsync(repository.LocalPath, revisionNumber, cancellationToken);
-            var changedPaths = await _svnlook.GetChangedPathsAsync(repository.LocalPath, revisionNumber, cancellationToken);
+            using var reader = _svnlook.OpenRevision(repository.LocalPath, revisionNumber, cancellationToken);
+            var info = reader.Info(revisionNumber);
+            var changedPaths = reader.ChangedPaths();
 
             await _store.SaveRevisionAsync(
                 repository.Id,
                 new RepositoryIndexedRevision(
                     revisionNumber,
-                    date,
-                    NullIfWhiteSpace(author),
-                    NullIfWhiteSpace(message)),
+                    info.Date,
+                    NullIfWhiteSpace(info.Author),
+                    NullIfWhiteSpace(info.Log)),
                 changedPaths,
                 cancellationToken);
 
@@ -317,11 +316,8 @@ public sealed class RepositoryIndexService
             return;
         }
 
-        var treeEntries = await _svnlook.ListTreeRecursiveAsync(
-            repository.LocalPath,
-            "/",
-            revision,
-            cancellationToken);
+        using var reader = _svnlook.OpenRevision(repository.LocalPath, revision, cancellationToken);
+        var treeEntries = reader.ListTree("/", recursive: true, includeSizes: false);
 
         var directories = treeEntries
             .Where(e => e.IsDirectory)
@@ -338,11 +334,7 @@ public sealed class RepositoryIndexService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var directoryProperties = await _svnlook.GetPropertiesAsync(
-                repository.LocalPath,
-                directory,
-                revision,
-                cancellationToken);
+            var directoryProperties = reader.Properties(directory);
 
             var nodeKind = directory == "/" ? "root" : "directory";
             properties.AddRange(directoryProperties.Select(property =>

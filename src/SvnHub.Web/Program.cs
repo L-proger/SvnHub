@@ -138,9 +138,10 @@ builder.Services.AddSingleton<IRepositoryIssueStore, SqliteRepositoryIssueStore>
 builder.Services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
 builder.Services.AddSingleton<IHtpasswdService, HtpasswdService>();
 builder.Services.AddSingleton<IAuthFilesWriter, AuthFilesWriter>();
-builder.Services.AddSingleton<ISvnRepositoryProvisioner, SvnadminRepositoryProvisioner>();
+builder.Services.AddSingleton<ISvnRepositoryProvisioner, SvnRepositoryProvisioner>();
+builder.Services.AddSingleton<ISvnExporter, SvnExporter>();
 builder.Services.AddSingleton<ISvnLookClient, SvnLookClient>();
-builder.Services.AddSingleton<ISvnRepositoryWriter, SvnCliRepositoryWriter>();
+builder.Services.AddSingleton<ISvnRepositoryWriter, SvnRepositoryWriter>();
 builder.Services.AddSingleton<SetupService>();
 builder.Services.AddSingleton<UserService>();
 builder.Services.AddSingleton<RepositoryService>();

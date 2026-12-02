@@ -60,7 +60,7 @@ public sealed class DiffModel : PageModel
             return NotFound();
         }
 
-        if (_access.GetAccess(userId.Value, repo.Id, Path) < AccessLevel.Read)
+        if (!_access.CreateEvaluationContext(userId.Value).CanReadSubtree(repo.Id, Path))
         {
             return Forbid();
         }
@@ -76,9 +76,8 @@ public sealed class DiffModel : PageModel
             HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
             IsDirectory = await DetectIsDirectoryAsync(repo.LocalPath, Path, Revision, cancellationToken);
 
-            var dt = await _svnlook.GetRevisionDateAsync(repo.LocalPath, Revision, cancellationToken);
-            var log = await _svnlook.GetRevisionLogAsync(repo.LocalPath, Revision, cancellationToken);
-            var author = await _svnlook.GetRevisionAuthorAsync(repo.LocalPath, Revision, cancellationToken);
+            using var reader = _svnlook.OpenRevision(repo.LocalPath, Revision, cancellationToken);
+            var (dt, log, author) = reader.Info(Revision);
 
             Author = string.IsNullOrWhiteSpace(author) ? null : author.Trim();
             Age = IndexModel.FormatUpdatedAgo(dt, DateTimeOffset.UtcNow);

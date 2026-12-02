@@ -1,0 +1,64 @@
+@page "/repos/{repoName}/search"
+@model SvnHub.Web.Pages.Repos.SearchModel
+@{
+    ViewData["Title"] = $"Search text · {Model.RepoName}";
+}
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(
+    Model.RepoName, Model.Folder, Model.Revision, Model.Revision, Model.CanOpenSettings))
+
+<h1 class="h4 mt-3">Search text</h1>
+<form method="get" asp-page="/Repos/Search" asp-route-repoName="@Model.RepoName" role="search" class="input-group">
+    <input type="hidden" name="rev" value="@Model.Revision" />
+    @if (Model.Folder != "/")
+    {
+        <input type="hidden" name="path" value="@Model.Folder" />
+    }
+    <input type="search" class="form-control" name="q" value="@Model.Query" aria-label="Search text"
+           placeholder="Search file contents…" required />
+    <button class="btn btn-outline-secondary" type="submit">Search</button>
+</form>
+<p class="form-text">Case-insensitive text search · files up to @((Model.MaxFileBytes / 1048576m).ToString("0.###")) MiB</p>
+@if (Model.Error is not null)
+{
+    <div class="alert alert-warning">@Model.Error</div>
+}
+@if (Model.Query.Length > 0 && Model.Error is null && Model.Results.Count == 0)
+{
+    <p>No matching text found.</p>
+}
+@if (Model.Results.Count > 0)
+{
+    <p class="small text-body-secondary">@(Model.Results.Count == SearchModel.FileResultLimit
+        ? $"Showing the first {Model.Results.Count} matching files"
+        : $"{Model.Results.Count} matching {(Model.Results.Count == 1 ? "file" : "files")}") · up to @SearchModel.MatchingLineLimit matching lines per file</p>
+}
+@foreach (var result in Model.Results)
+{
+    <section class="card mb-3">
+        <h2 class="card-header h6 mb-0 text-break">
+            <a asp-page="/Repos/File" asp-route-repoName="@Model.RepoName" asp-route-rev="@Model.Revision"
+               asp-route-path="@RepositoryPath.ToRouteValue(result.Path)">@result.Path.TrimStart('/')</a>
+        </h2>
+        <div class="repo-search-snippet">
+            @{ var previous = 0; }
+            @foreach (var line in result.Lines)
+            {
+                @if (previous > 0 && line.Number > previous + 1)
+                {
+                    <div class="text-body-secondary px-2" aria-hidden="true">…</div>
+                }
+                <div class="repo-search-line"><span class="text-body-secondary user-select-none">@line.Number</span><code>@{
+                    var offset = 0;
+                    int match;
+                    while ((match = line.Text.IndexOf(Model.Query, offset, StringComparison.OrdinalIgnoreCase)) >= 0)
+                    {
+                        <text>@line.Text[offset..match]<mark>@line.Text.Substring(match, Model.Query.Length)</mark></text>
+                        offset = match + Model.Query.Length;
+                    }
+                    @line.Text[offset..]
+                }</code></div>
+                previous = line.Number;
+            }
+        </div>
+    </section>
+}

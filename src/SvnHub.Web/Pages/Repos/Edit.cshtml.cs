@@ -346,7 +346,7 @@ public sealed class EditModel : PageModel
                     return Page();
                 }
 
-                // For create: oldPath == newPath to avoid svnmucc mv.
+                // Creating a file uses the same source and destination path.
                 await _writer.EditAsync(
                     createRepo.LocalPath,
                     createNewPath,

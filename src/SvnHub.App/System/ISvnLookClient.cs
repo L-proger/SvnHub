@@ -4,6 +4,8 @@ namespace SvnHub.App.System;
 
 public interface ISvnLookClient
 {
+    ISvnRevisionReader OpenRevision(string repoLocalPath, long? revision, CancellationToken cancellationToken = default);
+
     Task<string> GetRepositoryUuidAsync(string repoLocalPath, CancellationToken cancellationToken = default);
 
     Task<long> GetYoungestRevisionAsync(string repoLocalPath, CancellationToken cancellationToken = default);
@@ -56,6 +58,9 @@ public interface ISvnLookClient
         CancellationToken cancellationToken = default
     );
 
+    Task<IReadOnlyList<SvnTreeEntry>> ListTreeWithSizesAsync(
+        string repoLocalPath, long revision, CancellationToken cancellationToken = default);
+
     Task<string> CatAsync(
         string repoLocalPath,
         string filePath,
@@ -75,7 +80,8 @@ public interface ISvnLookClient
         string filePath,
         long revision,
         int maxBytes,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        BinaryPrefixFilter? filter = null
     );
 
     Task<IReadOnlyList<SvnProperty>> GetPropertiesAsync(

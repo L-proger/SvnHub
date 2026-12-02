@@ -18,7 +18,6 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
         apache2 \
         apache2-utils \
-        subversion \
         libapache2-mod-svn \
         ca-certificates \
         cabextract \
@@ -30,7 +29,7 @@ RUN set -eux; \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
-# SvnHub uses one service identity for the web app, Apache SVN workers, and SVN CLI tools.
+# SvnHub uses one service identity for the web app and Apache SVN workers.
 RUN groupadd --gid 10001 --system svnhub \
     && useradd --uid 10001 --gid svnhub --system --home-dir /var/lib/svnhub --shell /usr/sbin/nologin svnhub \
     && mkdir -p /var/lib/svnhub/data /var/lib/svnhub/repos \

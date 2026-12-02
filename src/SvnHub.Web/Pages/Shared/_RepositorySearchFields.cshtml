@@ -1,0 +1,22 @@
+@model SvnHub.Web.Pages.Repos.TreeModel
+<form method="get" asp-page="/Repos/Search" asp-route-repoName="@Model.RepoName" role="search" class="repo-file-picker">
+    <input type="hidden" name="rev" value="@Model.Revision" />
+    @if (Model.Path != "/")
+    {
+        <input type="hidden" name="path" value="@Model.Path" />
+    }
+    <input type="search" class="form-control form-control-sm" name="q" aria-label="Search text"
+           placeholder="Search text…" autocomplete="off" required />
+</form>
+<div class="repo-file-picker" id="goToFile"
+     data-paths-url="@Url.Page("/Repos/Tree", "FilePaths", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision })"
+     data-file-root="@Url.Page("/Repos/File", new { repoName = Model.RepoName, path = (string?)null })"
+     data-revision="@Model.Revision">
+    <input type="text" class="form-control form-control-sm" role="combobox" aria-label="Go to file"
+           aria-controls="goToFileResults" aria-autocomplete="list" aria-expanded="false"
+           placeholder="Go to file" autocomplete="off" spellcheck="false" />
+    <div class="repo-file-picker-popup" hidden>
+        <div role="status" class="small text-body-secondary"></div>
+        <div id="goToFileResults" role="listbox" aria-label="Matching files"></div>
+    </div>
+</div>

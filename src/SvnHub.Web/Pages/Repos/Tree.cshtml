@@ -42,9 +42,12 @@
             Href: Url.Page("/Repos/Edit", null, new { repoName = Model.RepoName, path = Model.Path })));
     }
 
-    moreActions.Add(new RepositoryObjectActionModel(
-        "Download ZIP",
-        Href: Url.Page("/Repos/Tree", "Zip", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
+    if (Model.CanDownloadZip)
+    {
+        moreActions.Add(new RepositoryObjectActionModel(
+            "Download ZIP",
+            Href: Url.Page("/Repos/Tree", "Zip", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
+    }
 
     if (!string.IsNullOrWhiteSpace(tortoiseCheckoutUrl))
     {
@@ -122,7 +125,8 @@ else
                 Model,
                 WrapBodyInCardBody: false,
                 CopyMessageElementId: "treeCopyMsg",
-                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, true, Model.ViewRevision)))
+                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, true, Model.ViewRevision),
+                ActionsPrefixPartialName: Model.Revision > 0 ? "Shared/_RepositorySearchFields" : null))
 
             @await Html.PartialAsync("Shared/_RepositoryUploadModal", Model)
             @await Html.PartialAsync("Shared/_RepositoryDeleteModal")
@@ -151,6 +155,7 @@ else
 
 @section Scripts
 {
+    <script src="~/js/repository-file-picker.js" asp-append-version="true"></script>
     @if (Model.CanWriteActions)
     {
         <script src="~/js/repository-tree.js" asp-append-version="true"></script>
