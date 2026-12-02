@@ -46,9 +46,10 @@ export function isOnBoardLayer(shape, layer) {
     return layer >= Math.min(shape.layer, shape.endLayer) && layer <= Math.max(shape.layer, shape.endLayer);
 }
 
-export function pick(shapes, x, y, tolerance, layer) {
+export function pick(shapes, x, y, tolerance, layer, includeComponents = true) {
     let best = null, rank = 0;
     for (const s of shapes) {
+        if (!includeComponents && s.kind === 'component') continue;
         if (layer && !isOnBoardLayer(s, layer)) continue;
         let priority = s.kind === 'component' ? 1 : ['pin','pad','via'].includes(s.kind) ? 3 : 2;
         if (!hit(s, x, y, tolerance)) continue;

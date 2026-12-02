@@ -275,7 +275,7 @@ async function openInspector(root) {
     });
     stage?.addEventListener('board-pick', e => {
         const {component,x,y,layer} = e.detail;
-        const shape = component >= 0 ? components.get(component) : Number.isFinite(x) ? pick(data.pcb,x,y,.035,layer) : null;
+        const shape = component >= 0 ? components.get(component) : Number.isFinite(x) ? pick(data.pcb,x,y,.035,layer,e.detail.componentsVisible) : null;
         choose(shape,true);
     });
     stage?.addEventListener('board-probe-ready', () => boardHighlight(entries(data.pcb,true)));

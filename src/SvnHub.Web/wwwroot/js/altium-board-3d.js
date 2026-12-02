@@ -106,6 +106,10 @@ export async function createBoardView(stage, url, status, onInteractive) {
     const scene = new THREE.Scene();
     const assembly = new THREE.Group();
     scene.add(assembly);
+    const components = new THREE.Group();
+    assembly.add(components);
+    const highlights = new THREE.Group();
+    scene.add(highlights);
     const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
     camera.up.set(0, 1, 0);
     const controls = new BoardControls(camera, renderer.domElement, assembly);
@@ -147,9 +151,10 @@ export async function createBoardView(stage, url, status, onInteractive) {
     scene.backgroundIntensity = 0.62;
     const lights = studioLights(scene);
     const bounds = new THREE.Box3();
+    const boardBounds = new THREE.Box3();
     const footprints = { value: [] };
     const shadowMaterials = new Set();
-    function addObject(object) {
+    function addObject(parent, object) {
         object.traverse(mesh => {
             if (!mesh.isMesh) return;
             const faces = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -162,18 +167,19 @@ export async function createBoardView(stage, url, status, onInteractive) {
                 }
             }
         });
-        assembly.add(object);
+        parent.add(object);
         bounds.expandByObject(object);
     }
     function updateShadows() {
-        footprints.value = fitStudioShadows(lights, bounds);
+        footprints.value = fitStudioShadows(lights, components.visible ? bounds : boardBounds);
         shadowsDirty = true;
     }
     function reset(side) {
         if (!stage.clientWidth || !stage.clientHeight) return;
         framed = true;
-        const center = bounds.getCenter(new THREE.Vector3());
-        const halfSize = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+        const visibleBounds = components.visible ? bounds : boardBounds;
+        const center = visibleBounds.getCenter(new THREE.Vector3());
+        const halfSize = visibleBounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
         const radius = Math.max(halfSize.length(), 0.01);
         const aspect = stage.clientWidth / (stage.clientHeight || 1) || 1;
         const sign = side === 'bottom' ? -1 : 1;
@@ -204,24 +210,34 @@ export async function createBoardView(stage, url, status, onInteractive) {
     const missing = new Set(data.missing);
     const selectionPhase = { value: -1 };
     let occlusion, detachProbe;
+    let occlusionProgress = 0;
+    function setComponentsVisible(visible) {
+        if (components.visible === visible) return;
+        components.visible = visible;
+        highlights.visible = visible;
+        if (occlusion) occlusion.strength.value = visible ? occlusionProgress : 0;
+        updateShadows();
+        render();
+    }
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
             boardSurface(side, data.width, data.height, i === 1, renderer, render, selectionPhase)));
-        addObject(boardMesh(data, surfaces));
+        addObject(assembly, boardMesh(data, surfaces));
+        boardBounds.copy(bounds);
         for (const body of data.bodies.filter(b => b.model < 0 && b.outline)) {
             const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
                 { depth: body.endZ - body.baseZ, bevelEnabled: false });
             const mesh = new THREE.Mesh(geometry, bodyMaterial(body));
             mesh.userData.component = body.component;
             mesh.position.z = body.bottom ? -body.endZ : data.thickness + body.baseZ;
-            addObject(mesh);
+            addObject(components, mesh);
         }
         updateShadows();
         resize.observe(stage);
         reset(stage.dataset.side);
-        onInteractive?.(reset);
+        onInteractive?.({ reset, setComponentsVisible });
         const { attachBoardProbe } = await import('./altium-board-probe.js');
-        detachProbe = attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, selectionPhase, controls.pick);
+        detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick);
         const materials = new Map();
         await importStepModels(data.models, data.bodies, (bodies, result) => {
             if (result.error) {
@@ -229,19 +245,26 @@ export async function createBoardView(stage, url, status, onInteractive) {
                 return;
             }
             const meshes = result.meshes.map(mesh => ({ geometry: meshGeometry(mesh), groups: mesh.groups }));
-            for (const body of bodies) addObject(placeModel(body, meshes, data.thickness, materials));
+            for (const body of bodies) addObject(components, placeModel(body, meshes, data.thickness, materials));
             updateShadows();
             render();
         }, (done, total) => status('Importing STEP models: ' + done + ' / ' + total));
         stage.dispatchEvent(new Event('board-probe-ready'));
-        occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
+        const visible = components.visible;
+        components.visible = true;
+        try {
+            occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
+        } finally {
+            components.visible = visible;
+        }
         // Start the fade after the first frame has compiled the final materials.
         render();
         const start = performance.now();
         function fadeOcclusion(now) {
-            occlusion.strength.value = Math.min(1, (now - start) / 350);
+            occlusionProgress = Math.min(1, (now - start) / 350);
+            occlusion.strength.value = components.visible ? occlusionProgress : 0;
             render();
-            if (occlusion.strength.value < 1) requestAnimationFrame(fadeOcclusion);
+            if (occlusionProgress < 1) requestAnimationFrame(fadeOcclusion);
         }
         requestAnimationFrame(fadeOcclusion);
         const notes = [];

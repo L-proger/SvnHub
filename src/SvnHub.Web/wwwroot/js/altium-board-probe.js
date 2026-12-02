@@ -2,7 +2,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { isOnBoardLayer, onPick } from './altium-probe-geometry.js';
 import { componentShell, selectionAnimation } from './altium-board-selection.js';
 
-export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, phase, pick) {
+export function attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, phase, pick) {
     const lifecycle = new AbortController();
     const animate = selectionAnimation(stage, phase, render, lifecycle.signal);
     const canvas = stage.querySelector('canvas');
@@ -11,7 +11,7 @@ export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces,
         let object = hit?.object;
         while (object && object.userData.component == null) object = object.parent;
         const point = hit?.point;
-        const detail = hit ? { component: object?.userData.component, x: point.x, y: -point.y,
+        const detail = hit ? { component: object?.userData.component, componentsVisible: components.visible, x: point.x, y: -point.y,
             layer: point.z < data.thickness / 2 ? 32 : 1 } : {};
         stage.dispatchEvent(new CustomEvent('board-pick', { detail }));
     }, lifecycle.signal);
@@ -19,7 +19,7 @@ export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces,
     let shell;
     function clearShell() {
         if (!shell) return;
-        scene.remove(shell);
+        highlights.remove(shell);
         shell.traverse(object => {
             object.geometry.dispose();
             object.material.dispose();
@@ -31,11 +31,11 @@ export function attachBoardProbe(stage, camera, scene, assembly, data, surfaces,
         clearShell();
         if (component >= 0) {
             const bounds = new THREE.Box3();
-            for (const object of assembly.children)
+            for (const object of components.children)
                 if (object.userData.component === component) bounds.expandByObject(object);
             if (!bounds.isEmpty()) {
                 shell = componentShell(bounds, camera, stage, phase);
-                scene.add(shell);
+                highlights.add(shell);
             }
         }
         const topSweep = surfaces[0].setSelection(entries.filter(({ shape }) => isOnBoardLayer(shape, 1)));

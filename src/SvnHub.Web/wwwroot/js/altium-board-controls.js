@@ -16,7 +16,7 @@ export class BoardControls extends OrbitControls {
             pointer.set(2 * (event.clientX - rect.left) / rect.width - 1,
                 1 - 2 * (event.clientY - rect.top) / rect.height);
             ray.setFromCamera(pointer, camera);
-            return ray.intersectObject(assembly, true)[0];
+            return ray.intersectObjects(assembly.children.filter(object => object.visible), true)[0];
         };
 
         let pivot;

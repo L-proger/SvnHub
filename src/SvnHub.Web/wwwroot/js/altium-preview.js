@@ -175,7 +175,9 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     let side = 'top';
     let view = null;
     let loading = null;
-    let resetBoardView = null;
+    const componentsToggle = root.querySelector('[data-altium-components]');
+    let boardControls = null;
+    componentsToggle?.addEventListener('change', () => boardControls?.setComponentsVisible(componentsToggle.checked));
 
     function select(items, active) {
         for (const item of items) {
@@ -198,13 +200,14 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         mode = button.dataset.altiumMode;
         select(modes, button);
         stage.hidden = mode !== '3d';
+        componentsToggle.parentElement.hidden = stage.hidden;
         frame.hidden = mode === '3d';
         if (mode === '2d') {
             status.hidden = true;
             showSvg();
             return;
         }
-        if (stage.dataset.side !== side) resetBoardView?.(side);
+        if (stage.dataset.side !== side) boardControls?.reset(side);
         stage.dataset.side = side;
         if (view) return setStatus(view.notice);
         if (loading) return setStatus(status.textContent);
@@ -212,11 +215,14 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         stage.setAttribute('aria-busy', 'true');
         try {
             loading = import(moduleUrl.href).then(module => module.createBoardView(
-                stage, stage.dataset.altiumUrl, setStatus, reset => { resetBoardView = reset; }));
+                stage, stage.dataset.altiumUrl, setStatus, controls => {
+                    boardControls = controls;
+                    controls.setComponentsVisible(componentsToggle.checked);
+                }));
             view = await loading;
             setStatus(view.notice);
         } catch (error) {
-            resetBoardView = null;
+            boardControls = null;
             setStatus('Could not open the 3D board. ' + error.message);
         } finally {
             loading = null;
@@ -239,7 +245,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     resetButton?.addEventListener('click', () => {
-        if (mode === '3d') resetBoardView?.(side);
+        if (mode === '3d') boardControls?.reset(side);
         else resetView();
     });
 
@@ -250,7 +256,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
             if (mode === '2d') showSvg();
             else {
                 stage.dataset.side = side;
-                resetBoardView?.(side);
+                boardControls?.reset(side);
             }
         });
     });
