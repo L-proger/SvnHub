@@ -52,7 +52,7 @@ public sealed class SearchModel(RepositoryService repos, AccessService access, R
             if (Query.Length == 0 || Revision == 0) return Page();
 
             var timer = Stopwatch.StartNew();
-            var entries = reader.ListTree("/", recursive: true, includeSizes: true);
+            var entries = reader.ListTree(Folder, recursive: true, includeSizes: true);
             var listMs = timer.ElapsedMilliseconds;
             Response.Headers.Append("Server-Timing", $"svn_list;dur={listMs}");
             var candidates = entries.Where(e => !e.IsDirectory && e.SizeBytes is > 0 && e.SizeBytes <= MaxFileBytes &&

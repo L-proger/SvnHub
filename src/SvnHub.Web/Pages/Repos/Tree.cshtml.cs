@@ -241,7 +241,8 @@ public sealed class TreeModel : PageModel
         }
 
         var access = _access.CreateEvaluationContext(userId);
-        if (access.GetAccess(repo.Id, Normalize(path)) < AccessLevel.Read)
+        var folder = Normalize(path);
+        if (access.GetAccess(repo.Id, folder) < AccessLevel.Read)
         {
             return Forbid();
         }
@@ -252,7 +253,7 @@ public sealed class TreeModel : PageModel
         }
 
         var timer = Stopwatch.StartNew();
-        var entries = await _svnlook.ListTreeRecursiveAsync(repo.LocalPath, "/", rev, cancellationToken);
+        var entries = await _svnlook.ListTreeRecursiveAsync(repo.LocalPath, folder, rev, cancellationToken);
         var enumerationMs = timer.ElapsedMilliseconds;
         var paths = new List<string>();
         foreach (var entry in entries)
