@@ -2,6 +2,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/OrbitControls.js';
 import { studioEnvironment, studioLights, fitStudioShadows, applyStudioShadows, applyBoardOcclusion } from './altium-board-lighting.js';
 import { boardSurface, detailRect } from './altium-board-surface.js';
+import { importStepModels } from './altium-step-pool.js';
 
 const radians = THREE.MathUtils.degToRad;
 const vectors = points => points.map(([x, y]) => new THREE.Vector2(x, y));
@@ -202,7 +203,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
     }
     const missing = new Set(data.missing);
     const selectionPhase = { value: -1 };
-    let worker, occlusion, detachProbe;
+    let occlusion, detachProbe;
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
             boardSurface(side, data.width, data.height, i === 1, renderer, render, selectionPhase)));
@@ -221,27 +222,17 @@ export async function createBoardView(stage, url, status, onInteractive) {
         onInteractive?.(reset);
         const { attachBoardProbe } = await import('./altium-board-probe.js');
         detachProbe = attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, selectionPhase);
-        if (data.models.length) worker = new Worker(new URL('./altium-step-worker.js', import.meta.url));
         const materials = new Map();
-        for (let i = 0; i < data.models.length; i++) {
-            const bodies = data.bodies.filter(b => b.model === i);
-            if (!bodies.length) continue;
-            status('Importing STEP models: ' + (i + 1) + ' / ' + data.models.length);
-            const result = await new Promise((resolve, reject) => {
-                worker.onmessage = e => resolve(e.data);
-                worker.onerror = e => reject(new Error(e.message || 'STEP worker failed'));
-                worker.postMessage(data.models[i]);
-            });
-            data.models[i] = null;
+        await importStepModels(data.models, data.bodies, (bodies, result) => {
             if (result.error) {
                 bodies.forEach(b => missing.add(b.name));
-                continue;
+                return;
             }
             const meshes = result.meshes.map(mesh => ({ geometry: meshGeometry(mesh), groups: mesh.groups }));
             for (const body of bodies) addObject(placeModel(body, meshes, data.thickness, materials));
             updateShadows();
             render();
-        }
+        }, (done, total) => status('Importing STEP models: ' + done + ' / ' + total));
         stage.dispatchEvent(new Event('board-probe-ready'));
         occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
         // Start the fade after the first frame has compiled the final materials.
@@ -269,5 +260,5 @@ export async function createBoardView(stage, url, status, onInteractive) {
         renderer.dispose();
         stage.replaceChildren();
         throw error;
-    } finally { worker?.terminate(); }
+    }
 }

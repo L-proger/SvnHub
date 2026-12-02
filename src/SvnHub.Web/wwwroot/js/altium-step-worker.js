@@ -1,4 +1,4 @@
-// One OCCT instance per assembly. Tessellate each distinct STEP payload once, off the UI thread.
+// Reuse this worker's OCCT instance for successive models from the assembly.
 importScripts('../lib/online-3d-viewer/occt/occt-import-js.js');
 const engine = occtimportjs({ locateFile: name => new URL('../lib/online-3d-viewer/occt/' + name, self.location).href });
 
