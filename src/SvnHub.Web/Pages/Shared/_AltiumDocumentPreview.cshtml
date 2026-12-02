@@ -3,8 +3,12 @@
     var altiumTopUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, side = "top", projectPath = Model.IsAltiumProjectDocument ? Model.Path : null }, null);
     var altiumBottomUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, side = "bottom", projectPath = Model.IsAltiumProjectDocument ? Model.Path : null }, null);
     var altium3dUrl = Url.Page("/Repos/File", null, new { handler = "AltiumPreview", repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, mode = "3d" }, null);
+    var indexUrl = Model.LinkedView ? null : Url.Page("/Repos/File", new { handler = "AltiumPreview",
+        repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.AltiumDocumentPath), rev = Model.Revision, mode = "connections" });
+    var selectionUrl = Model.LinkedView ? null : Url.Page("/Repos/File", new { repoName = Model.RepoName,
+        path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision, document = Model.ActiveProjectDocument?.DocumentPath });
 }
-<section class="altium-preview" aria-label="@Model.AltiumPreviewLabel" data-altium-preview>
+<section class="altium-preview" aria-label="@Model.AltiumPreviewLabel" data-altium-preview data-index-url="@indexUrl" data-selection-url="@selectionUrl">
     <div class="altium-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap">
         @if (Model.IsAltiumProjectDocument && !Model.LinkedView)
         {
@@ -44,6 +48,7 @@
         </div>
     </div>
     <iframe class="altium-preview-frame"
+            data-altium-frame="@(Model.IsAltiumPcbDocument ? "board" : "schematic")"
             title="@System.IO.Path.GetFileName(Model.AltiumDocumentPath)"
             sandbox="allow-same-origin"
             hidden="@Model.IsAltiumPcbDocument"
@@ -53,5 +58,9 @@
     {
         <div class="altium-preview-3d" data-altium-stage data-altium-url="@altium3dUrl"></div>
         <div class="small text-muted mt-1" role="status" data-altium-status hidden></div>
+    }
+    @if (!Model.LinkedView)
+    {
+        @await Html.PartialAsync("Shared/_AltiumSelection")
     }
 </section>

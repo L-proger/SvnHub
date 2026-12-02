@@ -681,7 +681,10 @@ public sealed class FileModel : PageModel
             var bytes = await _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
             if (mode == "connections")
             {
-                if (string.IsNullOrWhiteSpace(projectPath) || !AltiumPreviewFileClassifier.IsProjectPath(projectPath)
+                if (string.IsNullOrWhiteSpace(projectPath))
+                    return new JsonResult(AltiumConnectionIndex.BuildDocument(Path, bytes, cancellationToken));
+
+                if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath)
                     || AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
                     return BadRequest("Select a board from an Altium project.");
                 var index = await _altiumProjects.LoadConnectionsAsync(repo.LocalPath, repo.Id, userId.Value,

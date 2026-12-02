@@ -242,7 +242,10 @@ else if (Model.IsMarkdown)
 }
 else
 {
-    <div class="code-with-lines">
+    <div class="mb-2" data-line-actions hidden>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-copy-msg="#copyMsg">Copy link to selection</button>
+    </div>
+    <div class="code-with-lines" data-source-revision="@Model.Revision">
         <pre class="code-ln" aria-hidden="true">@Model.LineNumbers</pre>
         <div class="code-src">
             <pre class="mb-0"><code class="language-@Model.Language">@Model.Contents</code></pre>

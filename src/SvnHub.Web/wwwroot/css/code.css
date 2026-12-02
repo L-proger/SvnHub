@@ -33,6 +33,26 @@
   margin: 0;
 }
 
+.code-with-lines[data-source-revision] .code-src {
+  flex: 1 0 auto;
+}
+
+.code-with-lines .code-ln a {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.code-with-lines .code-ln a:is(:hover, :focus-visible) {
+  color: var(--bs-link-color);
+  text-decoration: underline;
+}
+
+.code-with-lines.has-line-selection .code-src pre {
+  background: linear-gradient(to bottom, transparent var(--line-start),
+    rgba(var(--bs-primary-rgb), .2) var(--line-start) var(--line-end), transparent var(--line-end));
+}
+
 /* Match gutter metrics (font-size/line-height) so line numbers align with code lines. */
 .code-with-lines .code-src pre,
 .code-with-lines .code-src pre code,

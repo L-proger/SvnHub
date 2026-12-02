@@ -26,7 +26,7 @@
             <div class="altium-preview-toolbar d-flex justify-content-end">
                 <button type="button" class="btn btn-sm repo-view-tool" data-altium-reset>Reset view</button>
             </div>
-            <iframe class="altium-preview-frame" title="Project schematic" sandbox="allow-same-origin"></iframe>
+            <iframe class="altium-preview-frame" data-altium-frame="schematic" title="Project schematic" sandbox="allow-same-origin"></iframe>
         </section>
         <div data-linked-board>
             <label class="altium-linked-document">Board
@@ -40,13 +40,5 @@
             @await Html.PartialAsync("Shared/_AltiumDocumentPreview", Model)
         </div>
     </div>
-    <div class="altium-inspection" aria-label="Selection">
-        <div class="d-flex gap-2 align-items-center flex-wrap">
-            <strong data-linked-title role="status">Loading connections…</strong>
-            <button type="button" class="btn btn-sm repo-view-tool ms-auto" data-linked-locate hidden>Locate on sheet</button>
-            <button type="button" class="btn btn-sm repo-view-tool" data-linked-clear hidden>Clear</button>
-        </div>
-        <div class="small text-muted" data-linked-info></div>
-        <div class="altium-contacts" data-linked-contacts></div>
-    </div>
+    @await Html.PartialAsync("Shared/_AltiumSelection")
 </section>

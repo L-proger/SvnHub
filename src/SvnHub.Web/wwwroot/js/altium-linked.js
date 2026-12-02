@@ -1,7 +1,7 @@
-import { geometry, onPick, pick } from './altium-probe-geometry.js';
+import { geometry, onPick, pick, selectionColors } from './altium-probe-geometry.js';
 
 const ns = 'http://www.w3.org/2000/svg';
-const primary = '#ff8c14', related = '#00a3c4';
+const { primary, related } = selectionColors;
 
 function drawSymbolSections(group, sections) {
     const doc = group.ownerDocument;
@@ -34,30 +34,36 @@ function drawSymbolSections(group, sections) {
 
 async function openInspector(root) {
     const find = selector => root.querySelector(selector);
-    const [schFrame, pcbFrame] = root.querySelectorAll('iframe');
+    const schFrame = find('[data-altium-frame="schematic"]');
+    const pcbFrame = find('[data-altium-frame="board"]');
     const stage = find('[data-altium-stage]');
     const select = find('[data-linked-sheet]');
     const clear = find('[data-linked-clear]');
+    const copy = find('[data-linked-copy]');
+    const boardSelect = find('[data-board-url]');
     const locate = find('[data-linked-locate]');
     const title = find('[data-linked-title]');
     const info = find('[data-linked-info]');
     const contacts = find('[data-linked-contacts]');
-    const urls = new Map(Array.from(select.options, o => [o.dataset.path, new URL(o.value, document.baseURI).href]));
-    if (select.value) schFrame.src = urls.get(select.selectedOptions[0].dataset.path);
-    find('[data-board-url]').addEventListener('change', e => location.assign(e.target.value));
+    const urls = new Map(Array.from(select?.options ?? [], o => [o.dataset.path, new URL(o.value, document.baseURI).href]));
+    if (select?.value) schFrame.src = urls.get(select.selectedOptions[0].dataset.path);
+    boardSelect?.addEventListener('change', e => location.assign(e.target.value));
     const expand = find('[data-linked-expand]');
-    expand.hidden = !document.fullscreenEnabled;
-    expand.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()).catch(() => expand.focus());
-    document.addEventListener('fullscreenchange', () => {
-        expand.textContent = document.fullscreenElement === root ? 'Exit full screen' : 'Expand view';
-    });
+    if (expand) {
+        expand.hidden = !document.fullscreenEnabled;
+        expand.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()).catch(() => expand.focus());
+        document.addEventListener('fullscreenchange', () => {
+            expand.textContent = document.fullscreenElement === root ? 'Exit full screen' : 'Expand view';
+        });
+    }
 
     const response = await fetch(root.dataset.indexUrl);
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
-    const sheets = data.sheets.filter(s => urls.has(s.path));
-    if (!sheets.length) throw new Error('No matching schematic sheets');
-    select.replaceChildren(...sheets.map((s,i) => new Option(s.label, i)));
+    const sheets = select ? data.sheets.filter(s => urls.has(s.path)) : data.sheets;
+    if (schFrame && !sheets.length) throw new Error('No matching schematic sheets');
+    if (schFrame && !select) urls.set(sheets[0].path, schFrame.src);
+    select?.replaceChildren(...sheets.map((s,i) => new Option(s.label, i)));
     let sheet = sheets[0], selected = null;
     let focusSheetAfterDraw = false;
     const schToPcb = new Map(data.links), pcbToSch = new Map(data.links.map(([s,p]) => [p,s]));
@@ -71,16 +77,18 @@ async function openInspector(root) {
         return s.kind[0].toUpperCase() + s.kind.slice(1);
     }
 
-    function choose(shape, board) {
+    function choose(shape, board, origin = sheet, restoring = false) {
         selected = null;
         focusSheetAfterDraw = false;
         if (shape) {
             const component = shape.component;
             const padIds = new Set(board && shape.kind === 'pad' ? [boardIndices.get(shape)] : shape.pads ?? []);
-            selected = { shape, board, component, padIds,
+            selected = { shape, board, component, padIds, origin,
                 pcbNet: board ? shape.net : schToPcb.get(shape.net) ?? -1,
                 schNet: board ? pcbToSch.get(shape.net) ?? -1 : shape.net };
-            if (board) {
+            if (restoring) {
+                focusSheetAfterDraw = true;
+            } else if (board && sheet) {
                 const candidates = [sheet, ...sheets.filter(s => s !== sheet)];
                 const exact = candidates.find(s => s.shapes.some(v => colorFor(v, false) === primary));
                 const next = exact ?? candidates.find(s => s.shapes.some(v => colorFor(v, false)));
@@ -106,8 +114,8 @@ async function openInspector(root) {
 
     function setSheet(next) {
         sheet = next;
-        select.value = String(sheets.indexOf(next));
-        if (schFrame.getAttribute('src') !== urls.get(next.path)) {
+        if (select) select.value = String(sheets.indexOf(next));
+        if (schFrame.src !== urls.get(next.path)) {
             overlays.delete(schFrame);
             schFrame.src = urls.get(next.path);
         }
@@ -155,7 +163,7 @@ async function openInspector(root) {
     }
 
     function attach(frame, board) {
-        const svg = frame.contentDocument?.querySelector('svg');
+        const svg = frame?.contentDocument?.querySelector('svg');
         if (!svg || overlays.get(frame)?.ownerSVGElement === svg) return;
         if (!board && frame.contentDocument.URL !== urls.get(sheet.path)) return;
         const group = svg.ownerDocument.createElementNS(ns,'g');
@@ -178,34 +186,40 @@ async function openInspector(root) {
     }
 
     function boardHighlight(items) {
-        stage.dispatchEvent(new CustomEvent('board-highlight', { detail: { entries: items,
+        stage?.dispatchEvent(new CustomEvent('board-highlight', { detail: { entries: items,
             component: selected?.shape.kind === 'component' ? selected.component : -1 } }));
     }
     function refresh() {
-        const pcb = entries(data.pcb,true), sch = entries(sheet.shapes,false);
+        const pcb = entries(data.pcb,true), sch = entries(sheet?.shapes ?? [],false);
         draw(pcbFrame,pcb);
         draw(schFrame,sch);
         boardHighlight(pcb);
         locate.hidden = !sch.length;
         clear.hidden = !selected;
+        copy.hidden = !selected;
         contacts.replaceChildren();
         info.textContent = '';
         if (!selected) {
-            title.textContent = 'Select a component, pad or connection in either view';
+            title.textContent = select ? 'Select a component, pad or connection in either view' : pcbFrame
+                ? 'Select a component, pad or connection on the board' : 'Select a component, pin or wire on the schematic';
             return;
         }
         const { shape, component, pcbNet, schNet, board } = selected;
         const netName = data.pcbNets[pcbNet] ?? data.schNets[schNet];
         const part = data.parts[component];
         const caption = label(shape);
-        title.textContent = [caption,netName].filter(Boolean).join(' · ');
-        const details = [part?.value, part?.footprint];
+        const isComponent = shape.kind === 'component';
+        const value = part?.value;
+        title.textContent = [caption, isComponent && value !== caption && value, netName].filter(Boolean).join(' · ');
+        const details = [!isComponent && value, part?.footprint !== value && part?.footprint];
         if (board && shape.layer) details.push(shape.layer === 74 ? 'Multilayer' :
             shape.layer === 1 ? 'Top layer' : shape.layer === 32 ? 'Bottom layer' : 'Layer ' + shape.layer);
         if (board && ['track','arc'].includes(shape.kind)) details.push('Width ' + Number(shape.width.toFixed(3)) + ' mm');
-        const onSheets = sheets.filter(s => s.shapes.some(v => colorFor(v,false)));
-        details.push(onSheets.length ? onSheets.map(s => s.label).join(', ') : 'No confirmed schematic match');
-        if (!board && !pcb.length) details.push('No confirmed board match');
+        if (select) {
+            const onSheets = sheets.filter(s => s.shapes.some(v => colorFor(v,false)));
+            details.push(onSheets.length ? onSheets.map(s => s.label).join(', ') : 'No confirmed schematic match');
+            if (!board && !pcb.length) details.push('No confirmed board match');
+        }
         info.textContent = details.filter(Boolean).join(' · ');
 
         const addContact = (text, action) => {
@@ -216,16 +230,37 @@ async function openInspector(root) {
             button.onclick = action;
             contacts.append(button);
         };
-        if (shape.kind !== 'component' && components.has(component))
-            addContact('Component ' + name(component), () => choose(components.get(component),true));
-        for (const pad of data.pcb) {
-            if (pad.kind !== 'pad') continue;
-            const belongs = shape.kind === 'component' ? pad.component === component : pcbNet >= 0 && pad.net === pcbNet;
-            if (belongs) addContact(label(pad), () => choose(pad,true));
+        const contactShapes = pcbFrame ? data.pcb : sheet.shapes;
+        const owner = pcbFrame ? components.get(component) : contactShapes.find(s => s.component === component && s.kind === 'component');
+        if (shape.kind !== 'component' && owner)
+            addContact('Component ' + name(component), () => choose(owner, !!pcbFrame));
+        const net = pcbFrame ? pcbNet : schNet;
+        for (const contact of contactShapes) {
+            if (contact.kind !== (pcbFrame ? 'pad' : 'pin')) continue;
+            const belongs = shape.kind === 'component' ? contact.component === component : net >= 0 && contact.net === net;
+            if (belongs && contact.points.length) addContact(label(contact), () => choose(contact, !!pcbFrame));
         }
     }
 
     clear.onclick = () => choose(null);
+    copy.onclick = () => {
+        const url = new URL(boardSelect?.value ?? root.dataset.selectionUrl, document.baseURI);
+        const state = new URLSearchParams({ source: selected.board ? 'board' : 'schematic', object: selected.shape.id });
+        if (pcbFrame) {
+            state.set('mode', find('[data-altium-mode].active').dataset.altiumMode);
+            state.set('side', find('[data-altium-side].active').dataset.altiumSide);
+        }
+        if (select) {
+            state.set('sheet', sheet.path);
+            if (sheet.instance) state.set('instance', sheet.instance);
+        }
+        if (!selected.board && selected.origin !== sheet) {
+            state.set('origin', selected.origin.path);
+            if (selected.origin.instance) state.set('originInstance', selected.origin.instance);
+        }
+        url.hash = state.toString();
+        copy.dataset.copyText = url.href;
+    };
     function locateOnSheet() {
         const group = overlays.get(schFrame);
         if (!group?.childElementCount) return;
@@ -233,27 +268,48 @@ async function openInspector(root) {
         schFrame.closest('[data-altium-preview]').dispatchEvent(new CustomEvent('altium-locate', {detail: target.getBBox()}));
     }
     locate.onclick = locateOnSheet;
-    select.onchange = () => {
+    select?.addEventListener('change', () => {
         focusSheetAfterDraw = false;
         setSheet(sheets[Number(select.value)]);
         refresh();
-    };
-    stage.addEventListener('board-pick', e => {
+    });
+    stage?.addEventListener('board-pick', e => {
         const {component,x,y,layer} = e.detail;
         const shape = component >= 0 ? components.get(component) : Number.isFinite(x) ? pick(data.pcb,x,y,.035,layer) : null;
         choose(shape,true);
     });
-    stage.addEventListener('board-probe-ready', () => boardHighlight(entries(data.pcb,true)));
-    for (const frame of [schFrame,pcbFrame]) {
+    stage?.addEventListener('board-probe-ready', () => boardHighlight(entries(data.pcb,true)));
+    for (const frame of [schFrame,pcbFrame].filter(Boolean)) {
         frame.addEventListener('load', () => attach(frame,frame === pcbFrame));
     }
-    setSheet(sheet);
+    const restore = () => {
+        const state = new URLSearchParams(location.hash.slice(1));
+        if (!state.has('object')) return choose(null);
+        const lookup = (path, instance) => sheets.find(s => s.path === path && (s.instance ?? null) === instance);
+        const visible = select ? lookup(state.get('sheet'), state.get('instance')) : sheet;
+        const origin = state.has('origin') ? lookup(state.get('origin'), state.get('originInstance')) : visible;
+        const board = state.get('source') === 'board';
+        const shapes = board ? data.pcb : state.get('source') === 'schematic' ? origin?.shapes : null;
+        const wrongBoard = boardSelect && new URL(boardSelect.value, document.baseURI).searchParams.get('document')
+            !== new URL(location.href).searchParams.get('document');
+        const shape = shapes?.find(s => s.id === state.get('object'));
+        if ((select && !visible) || !shape || wrongBoard) {
+            choose(null);
+            title.textContent = 'The linked selection is unavailable in this revision.';
+            return;
+        }
+        if (visible) setSheet(visible);
+        choose(shape, board, origin, true);
+    };
+    if (sheet) setSheet(sheet);
     attach(schFrame,false);
     attach(pcbFrame,true);
-    refresh();
+    restore();
+    window.addEventListener('hashchange', restore);
 }
 
-for (const root of document.querySelectorAll('[data-altium-linked]')) {
+for (const root of document.querySelectorAll('[data-altium-linked], [data-altium-preview]')) {
+    if (!root.dataset.indexUrl) continue;
     openInspector(root).catch(error => {
         root.querySelector('[data-linked-title]').textContent = 'Connections unavailable. ' + error.message;
     });

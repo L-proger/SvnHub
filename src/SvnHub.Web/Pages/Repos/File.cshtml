@@ -134,7 +134,10 @@ else
 
 @section Scripts
 {
-    @* copy handlers live in wwwroot/js/site.js *@
+    @if (lineCount.HasValue)
+    {
+        <script src="~/js/source-permalink.js" asp-append-version="true"></script>
+    }
     @if (Model.CanEdit)
     {
         <script src="~/js/repository-delete.js" asp-append-version="true"></script>
@@ -152,10 +155,7 @@ else
     @if (Model.IsAltiumPreview)
     {
         <script src="~/js/altium-preview.js" asp-append-version="true"></script>
-        @if (Model.LinkedView)
-        {
-            <script type="module" src="~/js/altium-linked.js" asp-append-version="true"></script>
-        }
+        <script type="module" src="~/js/altium-linked.js" asp-append-version="true"></script>
     }
     @if (Model.IsDxfPreview)
     {

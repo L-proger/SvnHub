@@ -225,8 +225,18 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     for (const button of modes) button.addEventListener('click', () => showMode(button));
-    const boardMode = modes.find(button => button.dataset.altiumMode === '3d');
-    if (boardMode) void showMode(boardMode);
+    function restoreBoardView() {
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        const hasSelection = fragment.has('object');
+        side = hasSelection && fragment.get('side') === 'bottom' ? 'bottom' : 'top';
+        select(buttons, buttons.find(button => button.dataset.altiumSide === side));
+        const initialMode = hasSelection && fragment.get('mode') === '2d' ? '2d' : '3d';
+        void showMode(modes.find(button => button.dataset.altiumMode === initialMode));
+    }
+    if (modes.length) {
+        restoreBoardView();
+        window.addEventListener('hashchange', restoreBoardView);
+    }
 
     resetButton?.addEventListener('click', () => {
         if (mode === '3d') resetBoardView?.(side);

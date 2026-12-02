@@ -1,4 +1,6 @@
 import * as THREE from '../lib/three/three.module.min.js';
+import { geometry, selectionColors } from './altium-probe-geometry.js';
+import { sweepShader } from './altium-board-selection.js';
 
 // Both maps use exactly the same vector paths, mask openings and bottom-side mirror.
 // The colour map keeps the document's palette. In the data map RGB independently
@@ -91,6 +93,10 @@ function bakeFinish(renderer, coverage, size, side) {
 
 const surfaceShader = `
 uniform sampler2D pcbFinish;
+uniform sampler2D pcbSelection;
+uniform bool hasSelection;
+uniform vec3 primaryTint, relatedTint;
+${sweepShader}
 uniform sampler2D detailArtwork;
 uniform sampler2D detailFinish;
 uniform vec4 detailRect;
@@ -107,7 +113,40 @@ vec4 surfaceSample(sampler2D overview, sampler2D detail, vec2 uv, vec2 dx, vec2 
 }
 `;
 
-export async function boardSurface(side, width, height, bottom, renderer, redraw) {
+// Selection texture: red selects the primary tint, green marks the moving band,
+// blue stores progress across the shape, and alpha is antialiased shape coverage.
+function sweepGradient(ctx, primary, x1, y1, x2, y2, start = 0, end = 1) {
+    const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
+    const colorAt = progress => `rgb(${primary ? 255 : 0},255,${Math.round(255 * progress)})`;
+    gradient.addColorStop(0, colorAt(start));
+    gradient.addColorStop(1, colorAt(end));
+    return gradient;
+}
+
+function strokeTrack(ctx, points, primary) {
+    const lengths = [];
+    let total = 0;
+    for (let i = 2; i < points.length; i += 2) {
+        total += Math.hypot(points[i] - points[i-2], points[i+1] - points[i-1]);
+        lengths.push(total);
+    }
+    if (!total) return false;
+    let previous = 0;
+    for (const [index, end] of lengths.entries()) {
+        if (end === previous) continue;
+        const i = index * 2;
+        ctx.strokeStyle = sweepGradient(ctx, primary, points[i], points[i+1], points[i+2], points[i+3],
+            previous / total, end / total);
+        ctx.beginPath();
+        ctx.moveTo(points[i], points[i+1]);
+        ctx.lineTo(points[i+2], points[i+3]);
+        ctx.stroke();
+        previous = end;
+    }
+    return true;
+}
+
+export async function boardSurface(side, width, height, bottom, renderer, redraw, phase) {
     const artwork = vectorImage(side.artwork, false);
     const coverage = vectorImage(side.coverage, true);
     const resolution = Math.min(2048, renderer.capabilities.maxTextureSize);
@@ -122,6 +161,9 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
     }
     const [map, finish] = await maps(full);
     const uniforms = {
+        pcbSelection: { value: null }, hasSelection: { value: false },
+        sweepPhase: phase, primaryTint: { value: new THREE.Color(selectionColors.primary) },
+        relatedTint: { value: new THREE.Color(selectionColors.related) },
         pcbFinish: { value: finish.texture }, detailArtwork: { value: map }, detailFinish: { value: finish.texture },
         detailRect: { value: new THREE.Vector4(0, 0, 0, 0) },
         sideSign: { value: bottom ? -1 : 1 }
@@ -140,8 +182,63 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
             .replace('#include <normal_fragment_maps>', `
                 vec2 xy = (finish.rg * 255.0 - 128.0) / 127.0;
                 float nz = sqrt(max(0.0, 1.0 - dot(xy, xy)));
-                normal = normalize(normal * nz + sideSign * xy.x * viewMatrix[0].xyz + xy.y * viewMatrix[1].xyz);`);
+                normal = normalize(normal * nz + sideSign * xy.x * viewMatrix[0].xyz + xy.y * viewMatrix[1].xyz);`)
+            .replace('#include <tonemapping_fragment>', `#include <tonemapping_fragment>
+                if (hasSelection) {
+                    vec4 marker = texture2D(pcbSelection, vMapUv);
+                    vec3 tint = mix(relatedTint, primaryTint, marker.r);
+                    vec3 glintTint = mix(vec3(0.65, 0.96, 1.0), vec3(1.0, 0.91, 0.62), marker.r);
+                    tint = mix(tint, glintTint, marker.g * selectionGlint(marker.b));
+                    gl_FragColor.rgb = mix(gl_FragColor.rgb, tint, marker.a);
+                }`);
     };
+
+    function setSelection(entries) {
+        uniforms.hasSelection.value = entries.length > 0;
+        if (!entries.length) return false;
+        let hasSweep = false;
+        const scale = resolution / Math.max(width, height);
+        let texture = uniforms.pcbSelection.value;
+        if (!texture) {
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            texture = new THREE.CanvasTexture(canvas);
+            texture.colorSpace = THREE.NoColorSpace;
+            texture.anisotropy = anisotropy;
+            uniforms.pcbSelection.value = texture;
+        }
+        const canvas = texture.image;
+        const ctx = canvas.getContext('2d');
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.setTransform((bottom ? -1 : 1) * canvas.width / width, 0, 0, canvas.height / height,
+            canvas.width / 2, canvas.height / 2);
+        ctx.lineCap = ctx.lineJoin = 'round';
+        for (const { shape, color } of entries) {
+            const primary = color === selectionColors.primary;
+            const isTrack = shape.kind === 'track' || shape.kind === 'arc';
+            ctx.fillStyle = ctx.strokeStyle = primary ? '#f00' : '#000';
+            ctx.lineWidth = isTrack ? Math.max(shape.width, 2 / scale) : 2 / scale;
+            if (isTrack && strokeTrack(ctx, shape.points, primary)) {
+                hasSweep = true;
+                continue;
+            }
+            const path = new Path2D(geometry(shape));
+            if (shape.kind === 'pad' && shape.width > 0 && shape.height > 0) {
+                const [x, y] = shape.points;
+                const angle = (shape.angle + (shape.height > shape.width ? 90 : 0)) * Math.PI / 180;
+                const halfLength = Math.max(shape.width, shape.height) / 2;
+                const dx = halfLength * Math.cos(angle), dy = halfLength * Math.sin(angle);
+                ctx.fillStyle = ctx.strokeStyle = sweepGradient(ctx, primary, x - dx, y - dy, x + dx, y + dy);
+                hasSweep = true;
+            }
+            ctx.stroke(path);
+            if (shape.kind === 'pad' || shape.kind === 'via') ctx.fill(path);
+        }
+        texture.needsUpdate = true;
+        return hasSweep;
+    }
 
     // Keep one close-up for the visible face and one rasterization in flight per side.
     // The overview remains valid everywhere during a pan or while a new tile loads.
@@ -186,10 +283,11 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
             if (wanted && !wanted.equals(rect)) void detail(wanted);
         }
     }
-    return { material, detail, dispose() {
+    return { material, detail, setSelection, dispose() {
         disposed = true;
         wanted = null;
         releaseDetail();
+        uniforms.pcbSelection.value?.dispose();
         map.dispose();
         finish.dispose();
         material.dispose();

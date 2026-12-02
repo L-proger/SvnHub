@@ -1,5 +1,7 @@
 // All three views pick against the same source primitives. Coordinates are in sheet
 // viewBox units for schematics and millimetres, Y down, for both board views.
+export const selectionColors = { primary: '#ff8c14', related: '#00a3c4' };
+
 export function geometry(shape) {
     const [x, y, x2, y2] = shape.points;
     if (shape.kind === 'component')
@@ -38,11 +40,16 @@ function hit(shape, x, y, tolerance) {
     return false;
 }
 
+export function isOnBoardLayer(shape, layer) {
+    if (shape.layer === layer || shape.layer === 74) return true;
+    if (shape.kind !== 'via') return false;
+    return layer >= Math.min(shape.layer, shape.endLayer) && layer <= Math.max(shape.layer, shape.endLayer);
+}
+
 export function pick(shapes, x, y, tolerance, layer) {
     let best = null, rank = 0;
     for (const s of shapes) {
-        if (layer && s.layer !== layer && s.layer !== 74 &&
-            !(s.kind === 'via' && layer >= s.layer && layer <= s.endLayer)) continue;
+        if (layer && !isOnBoardLayer(s, layer)) continue;
         let priority = s.kind === 'component' ? 1 : ['pin','pad','via'].includes(s.kind) ? 3 : 2;
         if (!hit(s, x, y, tolerance)) continue;
         // A tolerance halo around an adjacent pad must not steal a click on copper.
@@ -55,17 +62,17 @@ export function pick(shapes, x, y, tolerance, layer) {
     return best;
 }
 
-export function onPick(element, callback) {
+export function onPick(element, callback, signal) {
     let start;
     element.addEventListener('pointerdown', e => {
         start = e.isPrimary && e.button === 0 ? [e.pointerId, e.clientX, e.clientY] : null;
-    }, true);
+    }, { capture: true, signal });
     element.addEventListener('pointermove', e => {
         if (start && Math.hypot(e.clientX - start[1], e.clientY - start[2]) > 4) start = null;
-    });
-    element.addEventListener('pointercancel', () => { start = null; });
+    }, { signal });
+    element.addEventListener('pointercancel', () => { start = null; }, { signal });
     element.addEventListener('pointerup', e => {
         if (start?.[0] === e.pointerId && Math.hypot(e.clientX-start[1], e.clientY-start[2]) <= 4) callback(e);
         start = null;
-    });
+    }, { signal });
 }

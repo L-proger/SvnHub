@@ -201,10 +201,11 @@ export async function createBoardView(stage, url, status, onInteractive) {
         render();
     }
     const missing = new Set(data.missing);
-    let worker, occlusion;
+    const selectionPhase = { value: -1 };
+    let worker, occlusion, detachProbe;
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
-            boardSurface(side, data.width, data.height, i === 1, renderer, render)));
+            boardSurface(side, data.width, data.height, i === 1, renderer, render, selectionPhase)));
         addObject(boardMesh(data, surfaces));
         for (const body of data.bodies.filter(b => b.model < 0 && b.outline)) {
             const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
@@ -218,10 +219,8 @@ export async function createBoardView(stage, url, status, onInteractive) {
         resize.observe(stage);
         reset(stage.dataset.side);
         onInteractive?.(reset);
-        if (stage.closest('[data-altium-linked]')) {
-            const { attachBoardProbe } = await import('./altium-board-probe.js');
-            attachBoardProbe(stage, camera, scene, assembly, data, render);
-        }
+        const { attachBoardProbe } = await import('./altium-board-probe.js');
+        detachProbe = attachBoardProbe(stage, camera, scene, assembly, data, surfaces, render, selectionPhase);
         if (data.models.length) worker = new Worker(new URL('./altium-step-worker.js', import.meta.url));
         const materials = new Map();
         for (let i = 0; i < data.models.length; i++) {
@@ -243,7 +242,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
             updateShadows();
             render();
         }
-        if (stage.closest('[data-altium-linked]')) stage.dispatchEvent(new Event('board-probe-ready'));
+        stage.dispatchEvent(new Event('board-probe-ready'));
         occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
         // Start the fade after the first frame has compiled the final materials.
         render();
@@ -260,6 +259,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
         if (missing.size) notes.push('3D bodies unavailable: ' + [...missing].join(', '));
         return { reset, notice: notes.join(' ') };
     } catch (error) {
+        detachProbe?.();
         clearTimeout(detailTimer);
         surfaces?.forEach(surface => surface.dispose());
         resize.disconnect();
