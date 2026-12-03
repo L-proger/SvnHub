@@ -41,7 +41,7 @@ else
             }
             else if (visualDiff)
             {
-                @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Diff, Model.RepoName))
+                @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Diff))
             }
             else
             {

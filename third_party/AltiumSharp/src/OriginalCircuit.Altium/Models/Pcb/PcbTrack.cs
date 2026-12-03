@@ -192,6 +192,8 @@ public sealed class PcbTrack : IPcbTrack
     /// Net index into the board's net list (0xFFFF = no net).
     /// </summary>
     public ushort NetIndex { get; set; } = 0xFFFF;
+    /// <summary>Owning polygon in the common primitive header (0xFFFF for an independent track).</summary>
+    public ushort PolygonIndex { get; set; } = 0xFFFF;
 
     /// <summary>
     /// Component index into the board's component list (-1 = not part of a component).

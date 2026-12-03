@@ -8,7 +8,7 @@
 @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(
     Model.RepoName, Model.AfterPath, Model.AfterRev, Model.AfterRev, Model.CanOpenSettings))
 
-<form method="get" class="compare-form mt-3" data-revisions-url="@Url.Page("/Repos/Compare", "Revisions", new { repoName = Model.RepoName })">
+<form method="get" id="compare-form" class="compare-form mt-3" data-revisions-url="@Url.Page("/Repos/Compare", "Revisions", new { repoName = Model.RepoName })">
     <h1 class="h6 mb-0">Compare @(kind)s</h1>
     @if (Model.ExactPaths)
     {
@@ -72,7 +72,15 @@
 }
 @if (Model.BeforeFile != null || Model.AfterFile != null)
 {
-    @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Patch, Model.RepoName, Model.BeforeFile, Model.AfterFile))
+    var versions = new ComparedFileVersions(Model.RepoName, Model.BeforeFile, Model.AfterFile);
+    if (!string.IsNullOrEmpty(Model.Patch))
+    {
+        @await Html.PartialAsync("Shared/_TextDiff", new TextDiffViewModel(Model.Patch, versions))
+    }
+    else
+    {
+        <div class="mt-2">@await Html.PartialAsync("Shared/_ComparedFileVersions", versions)</div>
+    }
 }
 @if (Model.FolderChanges.Count > 0)
 {
@@ -83,7 +91,7 @@
             var color = row.Change switch { SvnTreeChange.Added => "success", SvnTreeChange.Deleted => "danger", _ => "secondary" };
             <li class="list-group-item d-flex align-items-baseline gap-2 py-1">
                 <span class="badge text-bg-@color">@row.Change</span>
-                @if (row.IsDirectory || row.PropertiesOnly || RepositoryFileClassifier.IsKnownBinarySearchPath(row.RelativePath) || AltiumPreviewFileClassifier.IsPreviewablePath(row.RelativePath))
+                @if (row.IsDirectory || row.PropertiesOnly || RepositoryFileClassifier.IsKnownBinarySearchPath(row.RelativePath) || AltiumPreviewFileClassifier.GetKind(row.RelativePath) == AltiumPreviewKind.SchematicDocument)
                 {
                     <span class="text-break">@name@(row.IsDirectory ? "/" : "")</span>
                 }
@@ -119,12 +127,27 @@
         </nav>
     }
 }
+@if (Model.BoardComparison != null)
+{
+    @await Html.PartialAsync("Shared/_PcbComparison", Model.BoardComparison)
+}
 @section Head {
-    <link rel="stylesheet" href="~/lib/diff2html/diff2html.min.css" asp-append-version="true" />
+    @if (!string.IsNullOrEmpty(Model.Patch))
+    {
+        <link rel="stylesheet" href="~/lib/diff2html/diff2html.min.css" asp-append-version="true" />
+    }
+    @if (Model.BoardComparison != null)
+    {
+        <link rel="stylesheet" href="~/css/pcb-compare.css" asp-append-version="true" />
+    }
 }
 @section Scripts {
     <script src="~/js/compare-browser.js" asp-append-version="true"></script>
     <script src="~/js/compare-revisions.js" asp-append-version="true"></script>
+    @if (Model.BoardComparison != null)
+    {
+        <script src="~/js/pcb-compare.js" asp-append-version="true"></script>
+    }
     @if (!string.IsNullOrEmpty(Model.Patch))
     {
         <script src="~/lib/diff2html/diff2html.min.js" asp-append-version="true"></script>

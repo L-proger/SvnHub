@@ -660,7 +660,7 @@ public sealed class PcbLibWriter
         {
             var flags = EncodeFlags(arc.IsLocked, arc.IsTentingTop,
                 arc.IsTentingBottom, arc.IsKeepout);
-            WriteCommonPrimitiveData(w, arc.Layer, flags, arc.NetIndex, arc.ComponentIndex); // 0-12
+            WriteCommonPrimitiveData(w, arc.Layer, flags, arc.NetIndex, arc.ComponentIndex, arc.PolygonIndex); // 0-12
             w.WriteCoordPoint(arc.Center);                 // 13-20
             w.WriteCoord(arc.Radius);                      // 21-24
             w.Write(arc.StartAngle);                       // 25-32
@@ -951,7 +951,7 @@ public sealed class PcbLibWriter
         {
             var flags = PcbBinaryConstants.MergeFlags(track.RawFlags, EncodeFlags(track.IsLocked, track.IsTentingTop,
                 track.IsTentingBottom, track.IsKeepout));
-            WriteCommonPrimitiveData(w, track.Layer, flags, track.NetIndex, track.ComponentIndex); // 0-12
+            WriteCommonPrimitiveData(w, track.Layer, flags, track.NetIndex, track.ComponentIndex, track.PolygonIndex); // 0-12
             w.WriteCoordPoint(track.Start);                  // 13-20
             w.WriteCoordPoint(track.End);                    // 21-28
             w.WriteCoord(track.Width);                       // 29-32

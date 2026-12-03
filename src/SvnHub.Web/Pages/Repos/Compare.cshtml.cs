@@ -2,6 +2,7 @@ using System.Text.Unicode;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using OriginalCircuit.Altium.Models.Pcb;
 using SvnHub.App.Configuration;
 using SvnHub.App.Services;
 using SvnHub.App.System;
@@ -23,6 +24,7 @@ public sealed class CompareModel(RepositoryService repositories, RepositoryManag
     public bool CanOpenSettings { get; private set; }
     public string? Notice { get; private set; }
     public string? Patch { get; private set; }
+    public PcbBoardComparison? BoardComparison { get; private set; }
     public ComparedFileVersion? BeforeFile { get; private set; }
     public ComparedFileVersion? AfterFile { get; private set; }
     public bool IsFolderCompare { get; private set; }
@@ -32,7 +34,7 @@ public sealed class CompareModel(RepositoryService repositories, RepositoryManag
     public bool ExactPaths { get; private set; }
 
     public IActionResult OnGet(string repoName, string? afterPath, long? afterRev, string? beforePath, long? beforeRev,
-        bool exactPaths, int changePage, CancellationToken cancellationToken)
+        bool exactPaths, int changePage, string? precision, CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "private, no-store";
         if (AccessService.GetUserIdFromClaimsPrincipal(User) is not Guid userId) return Forbid();
@@ -43,6 +45,7 @@ public sealed class CompareModel(RepositoryService repositories, RepositoryManag
             return BadRequest("Invalid file path.");
 
         RepoName = repo.Name;
+        var pcbPrecision = precision switch { "high" => PcbPrecision.High, "full" => PcbPrecision.Full, _ => PcbPrecision.Normal };
         ExactPaths = exactPaths;
         AfterPath = RepositoryPath.Normalize(afterPath);
         BeforePath = string.IsNullOrWhiteSpace(beforePath) ? AfterPath : RepositoryPath.Normalize(beforePath);
@@ -90,14 +93,15 @@ public sealed class CompareModel(RepositoryService repositories, RepositoryManag
                 }
             }
             if (beforeRev == null || afterRev == null || beforePath != BeforePath)
-                return RedirectToPage(new { repoName = RepoName, beforePath = BeforePath, beforeRev = BeforeRev, afterPath = AfterPath, afterRev = AfterRev, exactPaths = exactPaths ? (bool?)true : null });
+                return RedirectToPage(new { repoName = RepoName, beforePath = BeforePath, beforeRev = BeforeRev, afterPath = AfterPath, afterRev = AfterRev, exactPaths = exactPaths ? (bool?)true : null, precision = pcbPrecision == PcbPrecision.Normal ? null : precision });
 
             IsFolderCompare |= left?.IsDirectory == true;
             if (!IsFolderCompare)
             {
                 if (left != null) BeforeFile = new(BeforePath, BeforeRev);
                 if (right != null) AfterFile = new(AfterPath, AfterRev);
-                CompareContents(before, left, after, right, cancellationToken);
+                if (IsPcb(left) || IsPcb(right)) CompareBoards(before, left, after, right, pcbPrecision, cancellationToken);
+                else CompareContents(before, left, after, right, cancellationToken);
             }
             else if (left is { IsDirectory: false } || right is { IsDirectory: false })
                 Notice = "Choose two folders or two files to compare.";
@@ -227,6 +231,53 @@ public sealed class CompareModel(RepositoryService repositories, RepositoryManag
             }
         }
         return result;
+    }
+
+    private static bool IsPcb(SvnTreeEntry? entry) => entry != null &&
+        AltiumPreviewFileClassifier.GetKind(entry.Path) == AltiumPreviewKind.PcbDocument;
+
+    private void CompareBoards(ISvnRevisionReader before, SvnTreeEntry? left, ISvnRevisionReader after,
+        SvnTreeEntry? right, PcbPrecision precision, CancellationToken ct)
+    {
+        if ((left != null && !IsPcb(left)) || (right != null && !IsPcb(right)))
+        {
+            Notice = "Choose a PCB document on each side to compare placement and routing.";
+            return;
+        }
+        var limit = options.GetEffectiveMaxPreviewBytes();
+        if (left?.SizeBytes > limit || right?.SizeBytes > limit)
+        {
+            Notice = $"PCB comparison is limited to {limit:N0} bytes per board.";
+            return;
+        }
+        PcbDocument? Load(ISvnRevisionReader reader, SvnTreeEntry? entry)
+        {
+            if (entry == null) return null;
+            try
+            {
+                var bytes = reader.ReadFile(entry.Path, checked((int)entry.SizeBytes!.Value));
+                return PcbBoardSnapshot.Decode(bytes, ct);
+            }
+            catch (Exception ex) when (ex is OriginalCircuit.Altium.AltiumFileException or InvalidDataException)
+            {
+                logger.LogWarning(ex, "Could not read PCB {Path} at r{Revision}", entry.Path, reader.Revision);
+                Notice = $"Could not read {entry.Path} at r{reader.Revision} as an Altium PCB document.";
+                return null;
+            }
+        }
+        var oldBoard = Load(before, left);
+        if (Notice != null) return;
+        var newBoard = BeforePath == AfterPath && BeforeRev == AfterRev ? oldBoard : Load(after, right);
+        if (Notice != null) return;
+        try
+        {
+            BoardComparison = PcbBoardComparison.Compare(oldBoard, newBoard, precision, ct);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or OverflowException)
+        {
+            logger.LogWarning(ex, "Invalid PCB geometry comparing {Before} to {After}", BeforePath, AfterPath);
+            Notice = "Could not compare the geometry in these PCB documents.";
+        }
     }
 
     private void CompareContents(ISvnRevisionReader before, SvnTreeEntry? left, ISvnRevisionReader after,

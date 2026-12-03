@@ -1,0 +1,357 @@
+@model PcbBoardComparison
+@using System.Globalization
+@{
+    var routing = Model.Routing;
+    var connections = routing.Nets.Index().SelectMany(n => n.Item.Pads.Where(m => m.Pad.Owner != null)
+        .Select(m => (m.Pad.Owner, m.Coverage, Net: n.Index))).Distinct().ToArray();
+    var beforeNets = connections.Where(c => c.Coverage != RouteCoverage.After).ToLookup(c => c.Owner, c => c.Net);
+    var afterNets = connections.Where(c => c.Coverage != RouteCoverage.Before).ToLookup(c => c.Owner, c => c.Net);
+    var parts = Model.Components.Index().Where(p => p.Item.Change != PcbPlacementChange.None)
+        .Select(p => (p.Index, Pair: p.Item, Nets: beforeNets[p.Item.Before?.OwnerKey].Union(afterNets[p.Item.After?.OwnerKey]).Order().ToArray())).ToArray();
+    var boardLayers = routing.Layers.Union(Model.Components.SelectMany(p => new[] { p.Before, p.After }).OfType<PcbPlacement>().Select(p => p.CopperLayer)).Order().ToArray();
+    var surfaceChanges = Model.SurfaceChanges;
+    var hasChanges = parts.Length > 0 || routing.Nets.Count > 0 || Model.OutlineChanged || surfaceChanges.Count > 0;
+    string PadFilters(int layer) => layer is >= 1 and <= 32 ? layer.ToString() : string.Join(" ", boardLayers);
+    string PinList(PcbPin[] pins, int limit = 6) => string.Join(", ", pins.Take(limit)) +
+        (pins.Length > limit ? $" (+{pins.Length - limit} more)" : "");
+    void DrawPins(IEnumerable<PcbPadMarker> pins, string netName, bool labels)
+    {
+        foreach (var marker in pins)
+        {
+            var pad = marker.Pad;
+            var at = FormattableString.Invariant($"translate({pad.X:0.######} {-pad.Y:0.######})");
+            <g class="pcb-pin" data-version="@marker.Coverage" data-filters="@PadFilters(pad.Layer)" transform="@at">
+                @if (labels)
+                {
+                    <g class="pcb-pin-label" data-owner="@pad.Owner"><text>@pad.Pin<tspan class="pcb-pin-net"> · @netName</tspan></text></g>
+                }
+                else
+                {
+                    <title>@pad.Pin · @(pad.Layer is >= 1 and <= 32 ? PcbRoutingComparison.LayerName(pad.Layer) : "Multilayer")</title>
+                    <circle r="0.09" />
+                }
+            </g>
+        }
+    }
+    string LayerFilters(int first, int last) => first == last ? first.ToString() :
+        string.Join(" ", boardLayers.Where(l => l >= first && l <= last));
+    string Filters(RouteDrawing d) => LayerFilters(d.Layer, d.EndLayer);
+    void SurfacePath(PcbSurfaceShape shape, RouteCoverage version)
+    {
+        <path class="pcb-surface" data-kind="@shape.Kind" data-version="@version" data-part-name="@shape.Component"
+              data-filters="@LayerFilters(shape.FirstLayer, shape.LastLayer)" fill-rule="evenodd" d="@shape.Path"
+              stroke-width="@(shape.Width > 0 ? shape.Width.ToString("0.######", CultureInfo.InvariantCulture) : null)">
+            <title>@(shape.Name.Length > 0 ? shape.Name : shape.Kind.ToString())</title>
+        </path>
+    }
+    void SurfaceVersions(PcbSurfaceChange change)
+    {
+        if (change.After != null) SurfacePath(change.After, RouteCoverage.After);
+        if (change.Before != null) SurfacePath(change.Before, RouteCoverage.Before);
+    }
+    void DrawSurface(params PcbSurfaceKind[] kinds)
+    {
+        foreach (var shape in Model.CommonSurface.Where(s => kinds.Contains(s.Kind)))
+            SurfacePath(shape, RouteCoverage.Common);
+        foreach (var (index, change) in surfaceChanges.Index().Where(c => kinds.Contains(c.Item.Shape.Kind)))
+        {
+            var localEdges = change.RemovedEdge != null || change.AddedEdge != null;
+            <g id="pcb-surface-@index" class="pcb-map-change pcb-surface-change @(localEdges ? "pcb-region-change" : "")">
+                <title>@change.Label · @change.Describe()</title>
+                @if (localEdges)
+                {
+                    SurfaceVersions(change);
+                    <g data-fit-change class="pcb-region-edges" data-region-kind="@change.Shape.Kind"
+                       data-filters="@LayerFilters(change.Shape.FirstLayer, change.Shape.LastLayer)">
+                        @if (change.AddedEdge != null) { <path class="pcb-after" data-version="After" d="@change.AddedEdge" /> }
+                        @if (change.RemovedEdge != null) { <path class="pcb-before" data-version="Before" d="@change.RemovedEdge" /> }
+                    </g>
+                }
+                else
+                {
+                    <g data-fit-change>@{ SurfaceVersions(change); }</g>
+                }
+            </g>
+        }
+    }
+    void PartLabel(int index, PcbPlacement p, RouteCoverage version, bool superseded)
+    {
+        var at = FormattableString.Invariant($"translate({p.X:0.######} {-p.Y:0.######})");
+        <g transform="@at" data-version="@version" class="@(superseded ? "pcb-old-label" : null)" data-filters="@p.CopperLayer"
+           data-part-name="@p.Designator" data-select-part="pcb-part-@index">
+            <g class="pcb-part-label"><text>@p.Label</text></g>
+        </g>
+    }
+    void DrawPaths(PcbNetDifference net, RouteCoverage coverage)
+    {
+        foreach (var d in net.Drawings.Where(d => d.Coverage == coverage))
+        {
+            var width = d.StrokeWidth.ToString("0.######", CultureInfo.InvariantCulture);
+            <path d="@d.Path" class="pcb-route-@coverage.ToString().ToLowerInvariant()" data-version="@coverage" data-filters="@Filters(d)" stroke-width="@width" stroke-linecap="@(d.IsVia ? "butt" : "round")"
+                  stroke-dasharray="@(coverage == RouteCoverage.Before ? FormattableString.Invariant($"{d.StrokeWidth * 2:0.######} {d.StrokeWidth * 2:0.######}") : null)">
+                <title>@net.Name · @coverage · @d.Description</title>
+            </path>
+        }
+    }
+}
+<section id="pcb-compare" class="mt-3" aria-labelledby="pcb-compare-title">
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+        <h2 class="h5 mb-0 me-auto" id="pcb-compare-title">Board changes</h2>
+        <label for="pcb-precision" class="small">Precision</label>
+        <select class="form-select form-select-sm w-auto" id="pcb-precision" form="compare-form" name="precision">
+            <option value="normal" selected="@(Model.Precision == PcbPrecision.Normal)">Normal · 1 µm / 0.01°</option>
+            <option value="high" selected="@(Model.Precision == PcbPrecision.High)">High · 0.1 µm / 0.001°</option>
+            <option value="full" selected="@(Model.Precision == PcbPrecision.Full)">Full precision</option>
+        </select>
+    </div>
+    @if (routing.Incomplete)
+    {
+        <p role="status">Some routing records could not be read. The comparison is incomplete.</p>
+    }
+    @if (!hasChanges && !routing.Incomplete)
+    {
+        <p role="status">No outline, component, routing or copper surface changes.</p>
+    }
+    @if (hasChanges)
+    {
+        <div class="pcb-compare-grid border rounded">
+            <div class="pcb-change-list" aria-label="Board changes">
+                @if (Model.OutlineChanged)
+                {
+                    <button type="button" class="list-group-item list-group-item-action pcb-outline-row" aria-controls="pcb-outline-change"
+                            aria-pressed="false"><strong>Board outline</strong></button>
+                }
+                @if (parts.Length > 0)
+                {
+                    <details open="@(parts.Length <= 8 || routing.Nets.Count == 0)">
+                        <summary>Components <span>@parts.Length</span></summary>
+                        <div class="list-group list-group-flush">
+                            @foreach (var (index, pair, _) in parts)
+                            {
+                                <button type="button" class="list-group-item list-group-item-action" aria-controls="pcb-part-@index"
+                                        data-filters="@pair.Before?.CopperLayer @pair.After?.CopperLayer" aria-pressed="false">
+                                    <strong>@pair.Label</strong>
+                                    <span class="d-block small text-body-secondary">@pair.Describe()</span>
+                                </button>
+                            }
+                            <p class="m-2 small text-body-secondary" hidden>No component changes on this layer.</p>
+                        </div>
+                    </details>
+                }
+                @if (routing.Nets.Count > 0)
+                {
+                    <details open>
+                        <summary>Nets <span>@routing.Nets.Count</span></summary>
+                        <div class="list-group list-group-flush">
+                            @foreach (var (index, net) in routing.Nets.Index())
+                            {
+                                var layers = net.Changed.Select(Filters).Concat(net.Pads.Where(p => p.MembershipChanged || net.PreviousName != null)
+                                    .Select(p => PadFilters(p.Pad.Layer)));
+                                <button type="button" class="list-group-item list-group-item-action" aria-controls="pcb-net-@index"
+                                        data-filters="@string.Join(" ", layers)" aria-pressed="false">
+                                    @if (net.PreviousName != null)
+                                    {
+                                        <span class="small text-body-secondary">@net.PreviousName → </span>
+                                    }
+                                    <strong>@net.Name</strong>
+                                    @if (net.AddedPins.Length > 0) { <span class="d-block small pcb-after">+ @PinList(net.AddedPins, 3)</span> }
+                                    @if (net.RemovedPins.Length > 0) { <span class="d-block small pcb-before">− @PinList(net.RemovedPins, 3)</span> }
+                                    <span class="d-block small text-body-secondary">@string.Join(" · ", new[] { net.TrackChange,
+                                        net.AddedVias + net.RemovedVias > 0 ? $"Vias +{net.AddedVias} / −{net.RemovedVias}" : "",
+                                        net.ModifiedVias > 0 ? $"Modified vias: {net.ModifiedVias}" : "" }.Where(s => s.Length > 0))</span>
+                                </button>
+                            }
+                            <p class="m-2 small text-body-secondary" hidden>No routing changes on this layer.</p>
+                        </div>
+                    </details>
+                }
+                @if (surfaceChanges.Count > 0)
+                {
+                    <details open="@(parts.Length == 0 && routing.Nets.Count == 0)">
+                        <summary>Copper and cutouts <span>@surfaceChanges.Count</span></summary>
+                        <div class="list-group list-group-flush">
+                            @foreach (var (index, change) in surfaceChanges.Index())
+                            {
+                                <button type="button" class="list-group-item list-group-item-action" aria-controls="pcb-surface-@index"
+                                        data-filters="@LayerFilters(change.Shape.FirstLayer, change.Shape.LastLayer)" aria-pressed="false">
+                                    <strong>@change.Label</strong>
+                                    <span class="d-block small text-body-secondary">@change.Describe()</span>
+                                </button>
+                            }
+                            <p class="m-2 small text-body-secondary" hidden>No surface changes on this layer.</p>
+                        </div>
+                    </details>
+                }
+            </div>
+            <div class="pcb-compare-map">
+                <div class="d-flex align-items-center gap-2 flex-wrap px-2 py-1 border-bottom small">
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Board view">
+                        <button type="button" class="btn btn-outline-secondary" data-mode="Before" aria-pressed="false">Before</button>
+                        <button type="button" class="btn btn-outline-secondary active" data-mode="Overlay" aria-pressed="true">Overlay</button>
+                        <button type="button" class="btn btn-outline-secondary" data-mode="After" aria-pressed="false">After</button>
+                    </div>
+                    <select class="form-select form-select-sm w-auto ms-auto" id="pcb-layer" aria-label="Board layer">
+                        <option value="">All layers</option>
+                        @foreach (var layer in boardLayers)
+                        {
+                            <option value="@layer">@PcbRoutingComparison.LayerName(layer)</option>
+                        }
+                    </select>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="pcb-clear-selection" disabled>Clear selection</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="pcb-fit">Fit board</button>
+                </div>
+                <div aria-live="polite">
+                    @foreach (var (index, pair, related) in parts)
+                    {
+                        <div class="pcb-net-caption small border-bottom px-2 py-1" data-caption-for="pcb-part-@index" hidden>
+                            <strong>@pair.Label</strong><span>@pair.Describe()</span>
+                            @if (related.Length > 0)
+                            {
+                                <span>Changed nets
+                                    @foreach (var net in related)
+                                    {
+                                        <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-select-net="pcb-net-@net">@routing.Nets[net].Name</button>
+                                    }
+                                </span>
+                            }
+                        </div>
+                    }
+                    @foreach (var (index, net) in routing.Nets.Index())
+                    {
+                        <div class="pcb-net-caption small border-bottom px-2 py-1" data-caption-for="pcb-net-@index" hidden>
+                            <strong>@net.Name</strong>
+                            @if (net.PreviousName != null) { <span>Matched to @net.PreviousName by shared pins</span> }
+                            @if (net.KeptPins.Length > 0) { <span title="@string.Join(", ", net.KeptPins.AsEnumerable())">@(net.KeptPins.Length > 6 ? $"{net.KeptPins.Length} retained pins" : "Retained pins · " + PinList(net.KeptPins))</span> }
+                            @if (net.AddedPins.Length > 0) { <span class="pcb-after" title="@string.Join(", ", net.AddedPins.AsEnumerable())">Added pins · @PinList(net.AddedPins)</span> }
+                            @if (net.RemovedPins.Length > 0) { <span class="pcb-before" title="@string.Join(", ", net.RemovedPins.AsEnumerable())">Removed pins · @PinList(net.RemovedPins)</span> }
+                            @if (net.Changed.Count > 0)
+                            {
+                                <details class="ms-auto">
+                                    <summary>Copper details</summary>
+                                    @foreach (var group in net.Changed.GroupBy(d => d.Coverage).OrderBy(g => g.Key))
+                                    {
+                                        <div>@group.Key · @string.Join(" / ", group.Select(d => d.Description).Distinct())</div>
+                                    }
+                                </details>
+                            }
+                        </div>
+                    }
+                </div>
+                <svg role="img" aria-label="Board comparison, viewed from the top" preserveAspectRatio="xMidYMid meet">
+                    <g>
+                        @{ DrawSurface(PcbSurfaceKind.Pour, PcbSurfaceKind.CopperStroke); }
+                        @{ DrawSurface(PcbSurfaceKind.Cutout); }
+                        @if (Model.Outline.TryGetValue(RouteCoverage.Common, out var commonOutline))
+                        {
+                            <path class="pcb-outline" d="@commonOutline" />
+                        }
+                        @if (Model.OutlineChanged)
+                        {
+                            <g id="pcb-outline-change" class="pcb-map-change pcb-outline-change">
+                                <g data-fit-change>
+                                    @if (Model.Outline.TryGetValue(RouteCoverage.After, out var newEdge))
+                                    { <path class="pcb-after" data-version="After" d="@newEdge"><title>Added board edge</title></path> }
+                                    @if (Model.Outline.TryGetValue(RouteCoverage.Before, out var oldEdge))
+                                    { <path class="pcb-before" data-version="Before" d="@oldEdge"><title>Removed board edge</title></path> }
+                                </g>
+                            </g>
+                        }
+                        <g class="pcb-surrounding">
+                            @foreach (var route in routing.Context)
+                            {
+                                <path class="pcb-route-context" data-filters="@LayerFilters(route.Layer, route.EndLayer)"
+                                      stroke-width="@route.StrokeWidth.ToString("0.######", CultureInfo.InvariantCulture)" stroke-linecap="round" d="@route.Path">
+                                    <title>@route.Net · @PcbRoutingComparison.LayerName(route.Layer)@(route.EndLayer == route.Layer ? "" : "–" + PcbRoutingComparison.LayerName(route.EndLayer))</title>
+                                </path>
+                            }
+                        </g>
+                        @{ DrawSurface(PcbSurfaceKind.Pad); }
+                        <g class="pcb-footprints">
+                            @foreach (var pair in Model.Components.Where(p => p.Change == PcbPlacementChange.None))
+                            {
+                                var shared = pair.Before?.SilkDrawing == pair.After?.SilkDrawing && pair.Before?.Side == pair.After?.Side;
+                                if (!shared && pair.Before is {} old)
+                                {
+                                    <path data-part-name="@old.Designator" data-version="Before" data-filters="@(old.Bottom ? 32 : 1)" d="@old.SilkDrawing"><title>@old.Label</title></path>
+                                }
+                                if (pair.After is {} current)
+                                {
+                                    <path data-part-name="@current.Designator" data-version="@(shared ? "Common" : "After")" data-filters="@(current.Bottom ? 32 : 1)" d="@current.SilkDrawing"><title>@current.Label</title></path>
+                                }
+                            }
+                        </g>
+                        @foreach (var (index, pair, related) in parts)
+                        {
+                            <g class="pcb-map-change pcb-component" id="pcb-part-@index" data-before-owner="@pair.Before?.OwnerKey" data-after-owner="@pair.After?.OwnerKey"
+                               data-related-nets="@string.Join(" ", related.Select(n => $"pcb-net-{n}"))">
+                                <title>@pair.Label · @pair.Describe()</title>
+                                <g data-fit-change>
+                                    @if (pair.After is {} current)
+                                    {
+                                        <path class="pcb-after" data-version="After" data-filters="@current.CopperLayer" d="@current.Drawing" />
+                                    }
+                                    @if (pair.Before is {} old)
+                                    {
+                                        <path class="pcb-before" data-version="Before" data-filters="@old.CopperLayer" d="@old.Drawing" />
+                                    }
+                                </g>
+                            </g>
+                        }
+                        <g data-common-routes>
+                            @foreach (var (index, net) in routing.Nets.Index())
+                            {
+                                <g data-context-for="pcb-net-@index" class="pcb-surrounding">@{ DrawPaths(net, RouteCoverage.Common); }</g>
+                            }
+                        </g>
+                        @foreach (var (index, net) in routing.Nets.Index())
+                        {
+                            <g class="pcb-map-change" id="pcb-net-@index">
+                                <g data-fit-change>@{ DrawPaths(net, RouteCoverage.After); DrawPaths(net, RouteCoverage.Before); }</g>
+                                @{
+                                    var pins = net.Pads.Where(m => m.MembershipChanged || net.KeptPins.Length <= 8 || net.Changed.Count == 0).ToArray();
+                                }
+                                <g data-fit-change>@{ DrawPins(pins.Where(p => p.MembershipChanged), net.Name, labels: false); }</g>
+                                @{
+                                    DrawPins(pins.Where(p => !p.MembershipChanged), net.Name, labels: false);
+                                    DrawPins(pins, net.Name, labels: true);
+                                }
+                            </g>
+                        }
+                        <g data-board-overlay>
+                            @{ DrawSurface(PcbSurfaceKind.Keepout, PcbSurfaceKind.KeepoutStroke); }
+                            @foreach (var change in surfaceChanges.Where(c => c.Shape.Kind == PcbSurfaceKind.Drill))
+                            {
+                                if (change.Before is {} oldHole)
+                                {
+                                    <path class="pcb-hole-opening" data-version="Before" data-filters="@LayerFilters(oldHole.FirstLayer, oldHole.LastLayer)" d="@oldHole.Path" />
+                                }
+                                if (change.After is {} newHole)
+                                {
+                                    <path class="pcb-hole-opening" data-version="After" data-filters="@LayerFilters(newHole.FirstLayer, newHole.LastLayer)" d="@newHole.Path" />
+                                }
+                            }
+                            @{ DrawSurface(PcbSurfaceKind.Drill); }
+                            @foreach (var (index, pair, _) in parts)
+                            {
+                                if (pair.Before is {} old) PartLabel(index, old, RouteCoverage.Before, pair.After != null);
+                                if (pair.After is {} current) PartLabel(index, current, RouteCoverage.After, false);
+                            }
+                        </g>
+                    </g>
+                </svg>
+                <div class="d-flex gap-3 flex-wrap px-2 py-1 border-top small">
+                    <span class="pcb-key pcb-before" data-version="Before">Removed</span><span class="pcb-key pcb-after" data-version="After">Added</span>
+                    <span class="pcb-key text-body-secondary">Unchanged route</span>
+                    @if (Model.CommonSurface.Any(s => s.Kind is PcbSurfaceKind.Keepout or PcbSurfaceKind.KeepoutStroke)
+                        || surfaceChanges.Any(c => c.Shape.Kind is PcbSurfaceKind.Keepout or PcbSurfaceKind.KeepoutStroke))
+                    {
+                        <label class="d-flex gap-1 align-items-center"><input type="checkbox" id="pcb-keepouts" class="form-check-input mt-0" checked /> Keepouts</label>
+                    }
+                    <label class="ms-auto d-flex gap-1 align-items-center" title="Overlay shows surrounding routes from the after revision">
+                        <input class="form-check-input mt-0" type="checkbox" id="pcb-other-nets" checked /> Other nets
+                    </label>
+                </div>
+            </div>
+        </div>
+    }
+</section>

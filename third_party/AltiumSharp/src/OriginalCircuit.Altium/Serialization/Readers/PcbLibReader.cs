@@ -988,6 +988,7 @@ public sealed class PcbLibReader
             .Build();
 
         arc.NetIndex = U16(3);                                  // 3-4 net index
+        arc.PolygonIndex = U16(5);
         var arcComp = U16(7);                                   // 7-8 component index
         arc.ComponentIndex = arcComp == 0xFFFF ? -1 : arcComp;
         arc.SolderMaskExpansion = Coord.FromRaw(I32(47)); // 47-50
@@ -1395,6 +1396,7 @@ public sealed class PcbLibReader
             .Build();
 
         track.NetIndex = U16(3);                                  // 3-4 net index
+        track.PolygonIndex = U16(5);
         var trackComp = U16(7);                                   // 7-8 component index
         track.ComponentIndex = trackComp == 0xFFFF ? -1 : trackComp;
 

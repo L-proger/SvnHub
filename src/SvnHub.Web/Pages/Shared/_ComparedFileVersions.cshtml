@@ -1,0 +1,12 @@
+@model ComparedFileVersions
+<nav class="d-flex flex-wrap justify-content-end gap-3 ms-auto small" aria-label="Full file versions">
+    @foreach (var (label, file) in new[] { ("View before", Model.Before), ("View after", Model.After) })
+    {
+        if (file != null)
+        {
+            <a asp-page="/Repos/File" asp-route-repoName="@Model.RepoName"
+               asp-route-path="@RepositoryPath.ToRouteValue(file.Path)" asp-route-rev="@file.Revision"
+               title="@(file.Path) · r@(file.Revision)">@label · r@(file.Revision)</a>
+        }
+    }
+</nav>
