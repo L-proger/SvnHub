@@ -16,82 +16,58 @@
         ['systemverilog', 'verilog'],
     ]);
 
-    const languageLoadCache = new Map();
-
-    function getRequestedLanguage(codeEl) {
-        if (!codeEl || !codeEl.classList) return null;
-        for (const cls of codeEl.classList) {
-            if (cls.startsWith('language-') && cls.length > 'language-'.length) {
-                const raw = cls.substring('language-'.length);
-                return raw || null;
-            }
+    const languageLoads = new Map();
+    let highlighter;
+    function loadHighlighter() {
+        if (!highlighter) {
+            const template = document.head.querySelector('#code-highlight-assets');
+            const assets = document.importNode(template.content, true);
+            const script = assets.querySelector('script');
+            highlighter = new Promise(resolve => {
+                script.onload = () => resolve({ hljs: window.hljs, base: script.src });
+                script.onerror = () => resolve(null);
+            });
+            template.after(assets);
         }
-        return null;
+        return highlighter;
     }
 
-    function normalizeLanguage(lang) {
-        if (!lang) return null;
-        const lower = String(lang).trim().toLowerCase();
-        return languageAliases.get(lower) || lower;
-    }
-
-    function loadLanguage(lang) {
-        const hljs = window.hljs;
-        if (!hljs || !lang) return Promise.resolve(false);
-
-        if (hljs.getLanguage && hljs.getLanguage(lang)) {
-            return Promise.resolve(true);
-        }
-
-        // Some IDs are built-in or don't need loading.
-        if (lang === 'plaintext' || lang === 'text' || lang === 'nohighlight') {
-            return Promise.resolve(true);
-        }
-
-        if (languageLoadCache.has(lang)) {
-            return languageLoadCache.get(lang);
-        }
-
-        const promise = new Promise((resolve) => {
+    function loadLanguage(language, { hljs, base }) {
+        if (hljs.getLanguage(language)) return;
+        if (!languageLoads.has(language)) {
             const script = document.createElement('script');
-            script.src = `/lib/highlightjs/languages/${encodeURIComponent(lang)}.min.js`;
-            script.async = true;
-            script.onload = () => resolve(true);
-            script.onerror = () => resolve(false);
-            document.head.appendChild(script);
-        }).finally(() => {
-            // Keep cache entry; prevents repeated failing loads.
-        });
-
-        languageLoadCache.set(lang, promise);
-        return promise;
+            script.src = new URL('languages/' + encodeURIComponent(language) + '.min.js', base).href;
+            languageLoads.set(language, new Promise(resolve => {
+                script.onload = script.onerror = () => resolve();
+                document.head.appendChild(script);
+            }));
+        }
+        return languageLoads.get(language);
     }
 
-    function highlightAllCode() {
-        const hljs = window.hljs;
-        if (!hljs || typeof hljs.highlightElement !== 'function') return;
+    async function highlightCode(root) {
+        const excluded = '.nohighlight, .no-highlight, .language-nohighlight, .language-plaintext, .language-text, .language-txt, .lang-plaintext, .lang-text, .lang-txt';
+        const blocks = Array.from(root.querySelectorAll('pre code:not([data-highlighted])'))
+            .filter(block => !block.closest(excluded));
+        if (!blocks.length) return;
 
-        const blocks = Array.from(document.querySelectorAll('pre code'));
-
-        const langs = new Set();
-        for (const block of blocks) {
-            const requested = normalizeLanguage(getRequestedLanguage(block));
-            if (requested) {
-                langs.add(requested);
-            }
-        }
-
-        const loads = Array.from(langs).map(loadLanguage);
-
-        Promise.all(loads).finally(() => {
-            for (const block of blocks) {
-                try {
-                    hljs.highlightElement(block);
-                } catch {
-                    // ignore
+        const engine = await loadHighlighter();
+        if (!engine) return;
+        await Promise.all(blocks.map(async block => {
+            const languageClass = [...block.classList, ...block.parentElement.classList]
+                .find(name => /^(lang|language)-/i.test(name));
+            if (languageClass) {
+                const requested = languageClass.slice(languageClass.indexOf('-') + 1).toLowerCase();
+                const language = languageAliases.get(requested) || requested;
+                await loadLanguage(language, engine);
+                if (!engine.hljs.getLanguage(language)) return;
+                if (language !== requested) {
+                    block.classList.remove(languageClass);
+                    block.classList.add('language-' + language);
                 }
             }
-        });
+            if (block.isConnected && !block.dataset.highlighted) engine.hljs.highlightElement(block);
+        }));
     }
 
     async function copyText(text) {
@@ -478,5 +454,6 @@
     }
 
     // Run after the DOM is ready; site.js is loaded at the end of <body> so this is effectively immediate.
-    highlightAllCode();
+    highlightCode(document);
+    document.addEventListener('markdown-rendered', event => highlightCode(event.target));
 })();

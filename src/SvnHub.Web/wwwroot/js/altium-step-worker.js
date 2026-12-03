@@ -147,8 +147,7 @@ function smoothFaceSeams(mesh, normals) {
 
 self.onmessage = async ({ data }) => {
     try {
-        const compressed = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-        const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+        const stream = data.stream().pipeThrough(new DecompressionStream('deflate'));
         const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
         const styles = renderingStyles(new TextDecoder().decode(bytes));
         const result = (await engine).ReadStepFile(bytes, { linearUnit: 'millimeter',

@@ -2,24 +2,29 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { geometry, selectionColors } from './altium-probe-geometry.js';
 import { sweepShader } from './altium-board-selection.js';
 
-// Both maps use exactly the same vector paths, mask openings and bottom-side mirror.
-// The colour map keeps the document's palette. In the data map RGB independently
-// measures copper, solder resist and ink coverage, including where the layers overlap.
-function vectorImage(source, coverage) {
+// The SVG's paint fallbacks are the document colours. For coverage, measure
+// each material at full opacity, retaining the channels of overlapping layers.
+const coverageStyle = `<style>
+    svg { --substrate: black; --drill: black; --background: black;
+          --copper: red; --mask: lime; --silk: blue; }
+    [opacity] { opacity: 1; }
+    #soldermask, #silkscreen { mix-blend-mode: screen; }
+</style>`;
+
+function vectorImage(source) {
     const root = /<svg\b[^>]*>/.exec(source);
     const size = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(root[0]);
-    const blend = coverage ? '<style>#soldermask,#silkscreen{mix-blend-mode:screen}</style>' : '';
-    return { width: Number(size[1]), height: Number(size[2]), body: blend + source.slice(root.index + root[0].length) };
+    return { width: Number(size[1]), height: Number(size[2]), body: source.slice(root.index + root[0].length) };
 }
 
-async function rasterize(vector, rect, resolution, colorSpace, anisotropy) {
+async function rasterize(vector, rect, resolution, colorSpace, anisotropy, style = '') {
     const width = rect.z * vector.width;
     const height = rect.w * vector.height;
     const scale = resolution / Math.max(width, height);
     // UV has its origin at the bottom left; SVG uses the top left.
     const box = [rect.x * vector.width, (1 - rect.y - rect.w) * vector.height, width, height].join(' ');
     const header = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${Math.max(1, Math.round(width * scale))}" height="${Math.max(1, Math.round(height * scale))}" viewBox="${box}" preserveAspectRatio="none">`;
-    const url = URL.createObjectURL(new Blob([header, vector.body], { type: 'image/svg+xml' }));
+    const url = URL.createObjectURL(new Blob([header, style, vector.body], { type: 'image/svg+xml' }));
     try {
         const texture = await new THREE.TextureLoader().loadAsync(url);
         texture.colorSpace = colorSpace;
@@ -147,15 +152,14 @@ function strokeTrack(ctx, points, primary) {
 }
 
 export async function boardSurface(side, width, height, bottom, renderer, redraw, phase) {
-    const artwork = vectorImage(side.artwork, false);
-    const coverage = vectorImage(side.coverage, true);
+    const artwork = vectorImage(side.artwork);
     const resolution = Math.min(2048, renderer.capabilities.maxTextureSize);
     const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const full = new THREE.Vector4(0, 0, 1, 1);
     async function maps(rect) {
         const [art, layers] = await Promise.all([
             rasterize(artwork, rect, resolution, THREE.SRGBColorSpace, anisotropy),
-            rasterize(coverage, rect, resolution, THREE.NoColorSpace, anisotropy)
+            rasterize(artwork, rect, resolution, THREE.NoColorSpace, anisotropy, coverageStyle)
         ]);
         return [art, bakeFinish(renderer, layers, new THREE.Vector2(width * rect.z, height * rect.w), side)];
     }

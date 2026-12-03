@@ -21,6 +21,9 @@ public sealed class SvgRenderer : IRenderer
     /// <summary>Resolves schematic font metrics from the host's available typefaces.</summary>
     public Func<SchFontInfo, double>? SchematicFontEmScale { get; init; }
 
+    /// <inheritdoc cref="SvgRenderContext.PaintByRgb"/>
+    public IReadOnlyDictionary<uint, string>? PaintByRgb { get; init; }
+
     /// <inheritdoc />
     public async ValueTask RenderAsync(
         IComponent component,
@@ -101,7 +104,7 @@ public sealed class SvgRenderer : IRenderer
             bounds, options.Width, options.Height, s.CropToBoardBounds && options.AutoZoom);
 
         var bgArgb = ColorHelper.EdaColorToArgb(options.BackgroundColor);
-        var ctx = new SvgRenderContext(outW, outH);
+        var ctx = new SvgRenderContext(outW, outH) { PaintByRgb = PaintByRgb };
         ctx.Clear(bgArgb);
         var transform = new CoordTransform { ScreenWidth = outW, ScreenHeight = outH, Scale = options.Scale };
         if (options.AutoZoom)
@@ -168,10 +171,10 @@ public sealed class SvgRenderer : IRenderer
 
     // Builds the SVG document in memory and returns its bytes; the caller writes them to the
     // destination stream asynchronously.
-    private static byte[] RenderToBytes(RenderOptions options, CoordRect bounds, double margin,
+    private byte[] RenderToBytes(RenderOptions options, CoordRect bounds, double margin,
         Action<CoordTransform, SvgRenderContext> draw)
     {
-        var ctx = new SvgRenderContext(options.Width, options.Height);
+        var ctx = new SvgRenderContext(options.Width, options.Height) { PaintByRgb = PaintByRgb };
         ctx.Clear(ColorHelper.EdaColorToArgb(options.BackgroundColor));
 
         var transform = new CoordTransform

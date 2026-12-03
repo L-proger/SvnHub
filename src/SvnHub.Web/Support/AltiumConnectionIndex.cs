@@ -14,6 +14,8 @@ namespace SvnHub.Web.Support;
 // Component ids are shared. Net ids belong to the originating document until joined by mapped pins.
 internal static class AltiumConnectionIndex
 {
+    public const string ContentType = "application/vnd.svnhub.connections+json";
+
     private sealed record Shape(string Kind, string Id, int Component, int Net, double[] Points, double Width = 0,
         double Height = 0, double Angle = 0, int Layer = 0, int EndLayer = 0, string? Number = null,
         int[]? Pads = null, bool Round = false);

@@ -219,19 +219,21 @@ export async function createBoardView(stage, url, status, onInteractive) {
         updateShadows();
         render();
     }
+    function addExtrusion(body) {
+        const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
+            { depth: body.endZ - body.baseZ, bevelEnabled: false });
+        const mesh = new THREE.Mesh(geometry, bodyMaterial(body));
+        mesh.userData.component = body.component;
+        mesh.position.z = body.bottom ? -body.endZ : data.thickness + body.baseZ;
+        addObject(components, mesh);
+    }
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
             boardSurface(side, data.width, data.height, i === 1, renderer, render, selectionPhase)));
         addObject(assembly, boardMesh(data, surfaces));
         boardBounds.copy(bounds);
-        for (const body of data.bodies.filter(b => b.model < 0 && b.outline)) {
-            const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
-                { depth: body.endZ - body.baseZ, bevelEnabled: false });
-            const mesh = new THREE.Mesh(geometry, bodyMaterial(body));
-            mesh.userData.component = body.component;
-            mesh.position.z = body.bottom ? -body.endZ : data.thickness + body.baseZ;
-            addObject(components, mesh);
-        }
+        for (const body of data.bodies)
+            if (body.model < 0 && body.outline) addExtrusion(body);
         updateShadows();
         resize.observe(stage);
         reset(stage.dataset.side);
@@ -239,16 +241,22 @@ export async function createBoardView(stage, url, status, onInteractive) {
         const { attachBoardProbe } = await import('./altium-board-probe.js');
         detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick);
         const materials = new Map();
-        await importStepModels(data.models, data.bodies, (bodies, result) => {
+        const notes = [];
+        if (data.bodies.some(body => body.model >= 0)) status('Loading STEP models…');
+        await importStepModels(url, data.revision, data.bodies, (bodies, result) => {
             if (result.error) {
-                bodies.forEach(b => missing.add(b.name));
-                return;
+                for (const body of bodies) {
+                    if (body.outline) addExtrusion(body);
+                    else missing.add(body.name);
+                }
+            } else {
+                const meshes = result.meshes.map(mesh => ({ geometry: meshGeometry(mesh), groups: mesh.groups }));
+                for (const body of bodies) addObject(components, placeModel(body, meshes, data.thickness, materials));
             }
-            const meshes = result.meshes.map(mesh => ({ geometry: meshGeometry(mesh), groups: mesh.groups }));
-            for (const body of bodies) addObject(components, placeModel(body, meshes, data.thickness, materials));
             updateShadows();
             render();
-        }, (done, total) => status('Importing STEP models: ' + done + ' / ' + total));
+        }, (done, total) => status('Importing STEP models: ' + done + ' / ' + total))
+            .catch(error => notes.push('Could not load STEP models. ' + error.message));
         stage.dispatchEvent(new Event('board-probe-ready'));
         const visible = components.visible;
         components.visible = true;
@@ -267,7 +275,6 @@ export async function createBoardView(stage, url, status, onInteractive) {
             if (occlusionProgress < 1) requestAnimationFrame(fadeOcclusion);
         }
         requestAnimationFrame(fadeOcclusion);
-        const notes = [];
         if (data.outline.length < 3) notes.push('Board outline estimated from the layout bounds.');
         if (!data.hasStackThickness) notes.push('Board thickness estimated at ' + data.thickness + ' mm.');
         if (missing.size) notes.push('3D bodies unavailable: ' + [...missing].join(', '));

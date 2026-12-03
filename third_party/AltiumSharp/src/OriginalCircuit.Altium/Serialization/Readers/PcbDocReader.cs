@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using OriginalCircuit.Altium.Diagnostics;
 using OriginalCircuit.Altium.Models.Pcb;
 using OriginalCircuit.Eda.Primitives;
@@ -17,6 +18,38 @@ public sealed class PcbDocReader
 {
     private List<AltiumDiagnostic> _diagnostics = new();
     private readonly AltiumReaderOptions _options;
+
+    /// <summary>Reads the original zlib STEP streams by model index, independently of PCB geometry.
+    /// Empty, damaged or oversized payloads are omitted. The hash identifies identical STEP contents.</summary>
+    public IEnumerable<(int Index, byte[] Compressed, string Hash)> ReadCompressedStepModels(
+        Stream stream, IReadOnlySet<int>? requested, CancellationToken cancellationToken)
+    {
+        using var accessor = CompoundFileAccessor.Open(stream, leaveOpen: true);
+        var storage = accessor.TryGetStorage("Models");
+        if (storage is null || !_options.ReadEmbeddedPayloads) yield break;
+        long remaining = _options.MaxInflatedTotalBytes;
+        for (var i = 0; remaining > 0; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = PcbLibReader.GetChildStream(storage, i.ToString(CultureInfo.InvariantCulture));
+            if (entry is null) yield break;
+            if (requested != null && !requested.Contains(i)) continue;
+            var bytes = entry.GetData();
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            int? length;
+            try
+            {
+                length = Inflater.Measure(bytes, (int)Math.Min(remaining, _options.MaxInflatedPayloadBytes), hash, cancellationToken);
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+            if (length is not > 0) continue;
+            remaining -= length.Value;
+            yield return (i, bytes, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+    }
 
     /// <summary>Creates a reader with <see cref="AltiumReaderOptions.Default"/>.</summary>
     public PcbDocReader() : this(null)

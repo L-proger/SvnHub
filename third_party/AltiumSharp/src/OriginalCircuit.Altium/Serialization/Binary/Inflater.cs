@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using OriginalCircuit.Altium.Diagnostics;
 using OriginalCircuit.Eda.Enums;
 
@@ -14,6 +15,19 @@ internal static class Inflater
     // Throws InvalidDataException for data that is not zlib.
     public static byte[]? Inflate(byte[] compressed, int limit)
     {
+        if (Measure(compressed, limit) is not int length)
+            return null;
+        var result = new byte[length];
+        using var input = new MemoryStream(compressed, writable: false);
+        using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+        zlib.ReadExactly(result);
+        return result;
+    }
+
+    // A compressed model can be forwarded after validating its inflated size and identity
+    // in one pass, without allocating its STEP text or recompressing it.
+    internal static int? Measure(byte[] compressed, int limit, IncrementalHash? hash = null, CancellationToken ct = default)
+    {
         long total = 0;
         var scratch = ArrayPool<byte>.Shared.Rent(64 * 1024);
         try
@@ -26,6 +40,8 @@ internal static class Inflater
                 total += read;
                 if (total > limit)
                     return null;
+                ct.ThrowIfCancellationRequested();
+                hash?.AppendData(scratch, 0, read);
             }
         }
         finally
@@ -33,11 +49,7 @@ internal static class Inflater
             ArrayPool<byte>.Shared.Return(scratch);
         }
 
-        var result = new byte[total];
-        using (var input = new MemoryStream(compressed, writable: false))
-        using (var zlib = new ZLibStream(input, CompressionMode.Decompress))
-            zlib.ReadExactly(result);
-        return result;
+        return (int)total;
     }
 }
 

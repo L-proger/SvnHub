@@ -634,7 +634,8 @@ public sealed class FileModel : PageModel
         string? side,
         string? mode,
         CancellationToken cancellationToken,
-        string? projectPath = null)
+        string? projectPath = null,
+        string? indices = null)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -681,22 +682,48 @@ public sealed class FileModel : PageModel
             var bytes = await _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
             if (mode == "connections")
             {
+                object index;
                 if (string.IsNullOrWhiteSpace(projectPath))
-                    return new JsonResult(AltiumConnectionIndex.BuildDocument(Path, bytes, cancellationToken));
-
-                if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath)
-                    || AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
-                    return BadRequest("Select a board from an Altium project.");
-                var index = await _altiumProjects.LoadConnectionsAsync(repo.LocalPath, repo.Id, userId.Value,
-                    Normalize(projectPath), Path, bytes, effectiveRev, maxServeBytes, cancellationToken);
-                return new JsonResult(index);
+                    index = AltiumConnectionIndex.BuildDocument(Path, bytes, cancellationToken);
+                else
+                {
+                    if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath)
+                        || AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
+                        return BadRequest("Select a board from an Altium project.");
+                    index = await _altiumProjects.LoadConnectionsAsync(repo.LocalPath, repo.Id, userId.Value,
+                        Normalize(projectPath), Path, bytes, effectiveRev, maxServeBytes, cancellationToken);
+                }
+                return new JsonResult(index) { ContentType = AltiumConnectionIndex.ContentType };
             }
-            if (mode == "3d")
+            if (mode is "3d" or "step")
             {
                 if (AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
                     return BadRequest("3D preview requires a PCB document.");
                 Response.Headers["X-Content-Type-Options"] = "nosniff";
-                return new JsonResult(await AltiumBoardScene.BuildAsync(bytes, cancellationToken));
+                Response.Headers.CacheControl = "private";
+                if (mode == "3d")
+                    return new JsonResult(await AltiumBoardScene.BuildAsync(bytes, effectiveRev, cancellationToken))
+                    {
+                        ContentType = AltiumBoardScene.ContentType
+                    };
+
+                HashSet<int>? selected = null;
+                if (indices is not null)
+                {
+                    selected = [];
+                    foreach (var value in indices.Split(','))
+                    {
+                        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+                            return BadRequest("Invalid STEP model index.");
+                        selected.Add(index);
+                    }
+                }
+                using var parts = AltiumStepModels.Build(bytes, selected, cancellationToken);
+                if (!parts.Any()) return new NoContentResult();
+                Response.ContentType = parts.Headers.ContentType!.ToString();
+                Response.ContentLength = parts.Headers.ContentLength;
+                await parts.CopyToAsync(Response.Body, cancellationToken);
+                return new EmptyResult();
             }
             var previewSide = string.Equals(side, "bottom", StringComparison.OrdinalIgnoreCase)
                 ? AltiumPreviewSide.Bottom
@@ -710,7 +737,7 @@ public sealed class FileModel : PageModel
             Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Content(svg, "image/svg+xml; charset=utf-8");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !Response.HasStarted)
         {
             return BadRequest($"Altium preview failed: {ex.Message}");
         }

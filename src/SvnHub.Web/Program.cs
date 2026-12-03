@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.ResponseCompression;
+using System.IO.Compression;
 using ModelContextProtocol.Protocol;
 using SvnHub.App.Configuration;
 using SvnHub.App.Services;
@@ -25,6 +27,14 @@ const string McpCorsPolicy = "McpCors";
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
 builder.Services.AddRazorPages();
+builder.Services.AddResponseCompression(compression =>
+{
+    compression.EnableForHttps = true;
+    compression.MimeTypes = [AltiumBoardScene.ContentType, AltiumConnectionIndex.ContentType];
+    compression.Providers.Add<BrotliCompressionProvider>();
+    compression.Providers.Add<GzipCompressionProvider>();
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(compression => compression.Level = CompressionLevel.Optimal);
 builder.Services.AddHttpContextAccessor();
 
 var options = builder.Configuration.GetSection("SvnHub").Get<SvnHubOptions>() ?? new SvnHubOptions();
@@ -185,6 +195,7 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
 });
 
 app.UseHttpsRedirection();
+app.UseResponseCompression();
 
 app.UseRouting();
 

@@ -20,6 +20,9 @@ public sealed class SvgRenderContext : IRenderContext
     private int _clipId;
     private uint? _monochrome;
 
+    /// <summary>Optional SVG paint expressions keyed by 24-bit RGB. Alpha is emitted separately as opacity.</summary>
+    public IReadOnlyDictionary<uint, string>? PaintByRgb { get; init; }
+
     /// <summary>
     /// Initializes a new SVG render context with the specified canvas dimensions.
     /// </summary>
@@ -48,6 +51,8 @@ public sealed class SvgRenderContext : IRenderContext
     private string ToSvgColor(uint argb)
     {
         argb = _monochrome ?? argb;
+        if (PaintByRgb != null && PaintByRgb.TryGetValue(argb & 0xffffffu, out var paint))
+            return paint;
         var r = (argb >> 16) & 0xFF;
         var g = (argb >> 8) & 0xFF;
         var b = argb & 0xFF;

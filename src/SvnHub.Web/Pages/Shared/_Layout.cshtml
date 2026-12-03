@@ -50,8 +50,11 @@
     <link rel="stylesheet" href="~/css/components.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/repository.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/code.css" asp-append-version="true" />
-    <link rel="stylesheet" href="~/lib/highlightjs/styles/github-dark.min.css" asp-append-version="true" />
-    <link rel="stylesheet" href="~/css/code-theme.css" asp-append-version="true" />
+    <template id="code-highlight-assets">
+        <link rel="stylesheet" href="~/lib/highlightjs/styles/github-dark.min.css" asp-append-version="true" />
+        <link rel="stylesheet" href="~/css/code-theme.css" asp-append-version="true" />
+        <script src="~/lib/highlightjs/highlight.min.js" asp-append-version="true"></script>
+    </template>
     @await RenderSectionAsync("Head", required: false)
 </head>
 <body>
@@ -200,7 +203,6 @@
 
 <script src="~/lib/jquery/dist/jquery.min.js"></script>
 <script src="~/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
-<script src="~/lib/highlightjs/highlight.min.js"></script>
 <script src="~/js/site.js" asp-append-version="true"></script>
 
 @await RenderSectionAsync("Scripts", required: false)

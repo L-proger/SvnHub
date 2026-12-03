@@ -37,6 +37,7 @@ for (const editor of document.querySelectorAll("[data-issue-editor]")) {
             const response = await fetch(editor.dataset.previewUrl, { method: "POST", body: data, signal: pending.signal });
             if (!response.ok || response.redirected) throw new Error("Preview unavailable");
             output.innerHTML = await response.text();
+            output.dispatchEvent(new Event('markdown-rendered', { bubbles: true }));
         } catch (error) {
             if (error.name !== "AbortError") output.textContent = "Preview unavailable. Your draft is saved in the Write tab.";
         }
