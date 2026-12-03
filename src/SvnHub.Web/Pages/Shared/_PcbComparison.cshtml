@@ -87,8 +87,13 @@
         foreach (var d in net.Drawings.Where(d => d.Coverage == coverage))
         {
             var width = d.StrokeWidth.ToString("0.######", CultureInfo.InvariantCulture);
+            var removed = coverage == RouteCoverage.Before;
+            // Fit ten dash/gap pairs to the centreline of a removed via ring.
+            var dash = d.ViaCircumference is double ring
+                ? FormattableString.Invariant($"{ring * .075:0.#########} {ring * .025:0.#########}")
+                : FormattableString.Invariant($"{d.StrokeWidth * 2:0.######} {d.StrokeWidth * 2:0.######}");
             <path d="@d.Path" class="pcb-route-@coverage.ToString().ToLowerInvariant()" data-version="@coverage" data-filters="@Filters(d)" stroke-width="@width" stroke-linecap="@(d.IsVia ? "butt" : "round")"
-                  stroke-dasharray="@(coverage == RouteCoverage.Before ? FormattableString.Invariant($"{d.StrokeWidth * 2:0.######} {d.StrokeWidth * 2:0.######}") : null)">
+                  stroke-dasharray="@(removed ? dash : null)">
                 <title>@net.Name · @coverage · @d.Description</title>
             </path>
         }

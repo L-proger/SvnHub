@@ -6,7 +6,10 @@ namespace SvnHub.Web.Support;
 public enum RouteCoverage { Common, Before, After }
 
 public sealed record RouteDrawing(string Path, double StrokeWidth, int Layer, int EndLayer, RouteCoverage Coverage,
-    string Description, bool IsVia);
+    string Description, double? ViaCircumference = null)
+{
+    public bool IsVia => ViaCircumference.HasValue;
+}
 
 public sealed record PcbContextRoute(string Net, int Layer, int EndLayer, double StrokeWidth, string Path);
 
@@ -60,7 +63,7 @@ public sealed record PcbRoutingComparison(IReadOnlyList<PcbNetDifference> Nets, 
             {
                 var width = curve.Width / Coord.UnitsPerMm;
                 drawings.Add(new(curve.Draw(span), width, curve.Layer, curve.Layer, coverage,
-                    FormattableString.Invariant($"{(curve is RouteCircle ? "Arc" : "Track")} · {LayerName(curve.Layer)} · {width:0.####} mm"), false));
+                    FormattableString.Invariant($"{(curve is RouteCircle ? "Arc" : "Track")} · {LayerName(curve.Layer)} · {width:0.####} mm")));
             }
             var (added, removed, modified) = CompareVias(old.Vias, current.Vias, layers, drawings, ct);
             var pads = old.Pads.Intersect(current.Pads).Select(p => new PcbPadMarker(p, RouteCoverage.Common, false))
@@ -194,7 +197,8 @@ public sealed record PcbRoutingComparison(IReadOnlyList<PcbNetDifference> Nets, 
         var layers = band.Layer == band.EndLayer ? LayerName(band.Layer) : $"{LayerName(band.Layer)}–{LayerName(band.EndLayer)}";
         var size = FormattableString.Invariant($"Ø {band.Size / Coord.UnitsPerMm:0.####} mm · drill {via.Drill / Coord.UnitsPerMm:0.####} mm");
         var description = layers == span ? $"Via · {span} · {size}" : $"Via · {span} · {layers}: {size}";
-        return new(path, width, band.Layer, band.EndLayer, coverage, description, true);
+        var circumference = Math.PI * (band.Size + (double)via.Drill) / (2 * Coord.UnitsPerMm);
+        return new(path, width, band.Layer, band.EndLayer, coverage, description, circumference);
     }
 
     internal static List<(RouteCurve Curve, RouteSpan Span, RouteCoverage Coverage)> CompareCurves(
