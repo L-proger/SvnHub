@@ -1,6 +1,10 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { geometry, selectionColors } from './altium-probe-geometry.js';
 import { sweepShader } from './altium-board-selection.js';
+import { maskFlowRadius, maskRelief } from './altium-mask-relief.js';
+
+export const exposedCopper = { roughness: 0.29, metalness: 0.94 };
+export const solderMaskRoughness = 0.18;
 
 // The SVG's paint fallbacks are the document colours. For coverage, measure
 // each material at full opacity, retaining the channels of overlapping layers.
@@ -35,11 +39,62 @@ async function rasterize(vector, rect, resolution, colorSpace, anisotropy, style
     }
 }
 
+// Convolve copper coverage in board space. Each sample contributes according to
+// its distance from the evaluation point, including the fractional cell position.
+// Return the cubic B-spline weight and its derivative along the filtered axis.
+const copperKernel = `
+    vec2 kernel(float offset, float scale) {
+        float t = abs(offset) / scale;
+        float a = max(2.0 - t, 0.0), b = max(1.0 - t, 0.0);
+        return vec2(a*a*a - 4.0*b*b*b, sign(offset) * (3.0 / scale) * (a*a - 4.0*b*b));
+    }`;
+
 // Bake the surface normal and BRDF parameters together on the GPU. Sampling a
 // small physical neighbourhood rounds the shoulder of the trace under the resist.
 // This runs once per tile, independent of camera motion and screen resolution.
-function bakeFinish(renderer, coverage, size, side) {
+function bakeFinish(renderer, coverage, size, side, tileOriginMm, sideSign) {
     const { width, height } = coverage.image;
+    const texelMm = new THREE.Vector2(size.x / width, size.y / height);
+    const radius = maskFlowRadius(side.copperMm);
+    const columns = Math.min(width, Math.max(1, Math.round(size.x / (0.75 * radius))));
+    const rows = Math.min(height, Math.max(1, Math.round(size.y / (0.75 * radius))));
+    const stepMm = new THREE.Vector2(size.x / columns, size.y / rows);
+    const kernelScale = step => THREE.MathUtils.clamp(1.5 * radius / step, 1, 2);
+    const vertexShader = 'varying vec2 p; void main(){p=uv; gl_Position=vec4(position.xy, 0., 1.);}';
+    // Keep native X precision for the horizontal derivative. Only the filter's
+    // sampling rows are needed for the second pass. Pack both results in RGBA8.
+    const horizontal = new THREE.WebGLRenderTarget(width, rows, {
+        depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
+    });
+    const horizontalMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+            coverage: { value: coverage }, columns: { value: columns }, scale: { value: kernelScale(stepMm.x) },
+            lod: { value: Math.log2(Math.min(width / columns, height / rows)) }
+        },
+        vertexShader,
+        fragmentShader: `
+            varying vec2 p;
+            uniform sampler2D coverage;
+            uniform float columns, scale, lod;
+            ${copperKernel}
+            vec2 pack16(float v) {
+                float n = floor(clamp(v, 0.0, 1.0) * 65535.0 + 0.5);
+                return vec2(floor(n / 256.0), mod(n, 256.0)) / 255.0;
+            }
+            void main() {
+                float pos = p.x * columns - 0.5, start = floor(pos) - 3.0;
+                vec2 sums = vec2(0.0), weights = vec2(0.0);
+                for (int i = 0; i < 8; ++i) {
+                    float col = start + float(i);
+                    vec2 k = kernel(col - pos, scale);
+                    sums += k * textureLod(coverage, vec2((col + 0.5) / columns, p.y), lod).r;
+                    weights += k;
+                }
+                float height = sums.x / weights.x;
+                float slope = (sums.y - height * weights.y) / weights.x;
+                gl_FragColor = vec4(pack16(height), pack16(0.5 + 0.5 * slope));
+            }`
+    });
     const target = new THREE.WebGLRenderTarget(width, height, {
         depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
         anisotropy: coverage.anisotropy
@@ -47,48 +102,74 @@ function bakeFinish(renderer, coverage, size, side) {
     const material = new THREE.ShaderMaterial({
         uniforms: {
             coverage: { value: coverage }, sizeMm: { value: size },
-            texelMm: { value: new THREE.Vector2(size.x / width, size.y / height) },
+            tileOriginMm: { value: tileOriginMm }, sideSign: { value: sideSign },
+            horizontalCopper: { value: horizontal.texture }, rows: { value: rows },
+            scale: { value: kernelScale(stepMm.y) }, stepMm: { value: stepMm }, texelMm: { value: texelMm },
             thickness: { value: new THREE.Vector2(side.copperMm, side.maskMm) }
         },
-        vertexShader: 'varying vec2 p; void main(){p=uv; gl_Position=vec4(position.xy, 0., 1.);}',
+        vertexShader,
         fragmentShader: `
             varying vec2 p;
-            uniform sampler2D coverage;
+            uniform sampler2D coverage, horizontalCopper;
+            uniform float rows, scale;
+            uniform vec2 stepMm;
             uniform vec2 sizeMm, texelMm, thickness;
-            float elevation(vec2 coord, float lod) {
-                vec2 layer = textureLod(coverage, coord, lod).rg;
-                // The liquid mask partially levels the step at a buried copper edge.
-                return thickness.x * layer.r * mix(1.0, 0.65, layer.g) + thickness.y * layer.g;
+            uniform vec2 tileOriginMm;
+            uniform float sideSign;
+            ${maskRelief}
+            ${copperKernel}
+            vec2 coveredCopperSlope() {
+                float pos = p.y * rows - 0.5, start = floor(pos) - 3.0;
+                vec2 sums = vec2(0.0), weights = vec2(0.0);
+                float dx = 0.0;
+                const vec2 unpack16 = vec2(256.0, 1.0) / 257.0;
+                for (int i = 0; i < 8; ++i) {
+                    float row = start + float(i);
+                    vec2 k = kernel(row - pos, scale);
+                    vec4 data = textureLod(horizontalCopper, vec2(p.x, (row + 0.5) / rows), 0.0);
+                    sums += k * dot(data.rg, unpack16);
+                    dx += k.x * (2.0 * dot(data.ba, unpack16) - 1.0);
+                    weights += k;
+                }
+                float dy = sums.y - (sums.x / weights.x) * weights.y;
+                return (0.65 * thickness.x) * vec2(dx, dy) / (weights.x * stepMm);
             }
             void main() {
-                vec3 layers = texture2D(coverage, p).rgb;
-                float radius = max(0.012, thickness.x * 1.1);
-                vec2 stepMm = max(texelMm, vec2(radius));
-                vec2 stepUv = stepMm / sizeMm;
-                float lod = max(0.0, log2(radius / max(texelMm.x, texelMm.y)));
-                // Scharr gradient, sampled in millimetres on both axes.
-                vec2 slope = vec2(0.0);
-                for (int j = -1; j <= 1; j++) {
-                    for (int i = -1; i <= 1; i++) {
-                        vec2 offset = vec2(float(i), float(j));
-                        vec2 weight = vec2(j == 0 ? 10.0 : 3.0, i == 0 ? 10.0 : 3.0);
-                        slope += elevation(p + offset * stepUv, lod) * offset * weight;
-                    }
-                }
-                vec3 n = normalize(vec3(-slope / (32.0 * stepMm), 1.0));
+                vec3 layers = textureLod(coverage, p, 0.0).rgb;
+                // The developed opening cuts the coating at its artwork boundary. Resolve
+                // that height step at the native texel scale, separately from mask flow.
+                vec2 texelUv = texelMm / sizeMm;
+                vec2 x = vec2(0.5 * texelUv.x, 0.0), y = vec2(0.0, 0.5 * texelUv.y);
+                vec2 dx = textureLod(coverage, p + x, 0.0).rg - textureLod(coverage, p - x, 0.0).rg;
+                vec2 dy = textureLod(coverage, p + y, 0.0).rg - textureLod(coverage, p - y, 0.0).rg;
+                vec2 copperSlope = thickness.x * vec2(dx.r, dy.r) / texelMm;
+                if (layers.g > 0.0) copperSlope = mix(copperSlope, coveredCopperSlope(), layers.g);
+                vec2 maskEdgeSlope = thickness.y * vec2(dx.g, dy.g) / texelMm;
+                vec2 boardAxes = vec2(sideSign, 1.0);
+                vec2 microSlope = ${side.maskOpacity === 0 ? 'vec2(0.0)' : 'maskSlope((tileOriginMm + p * sizeMm) * boardAxes) * boardAxes'};
+                vec3 n = normalize(vec3(-(copperSlope + maskEdgeSlope + microSlope * layers.g * (1.0 - layers.b)), 1.0));
                 float exposed = layers.r * (1.0 - layers.g) * (1.0 - layers.b);
-                float rough = mix(mix(0.72, 0.43, layers.g), 0.29, exposed);
-                gl_FragColor = vec4((n.xy * 127.0 + 128.0) / 255.0, mix(rough, 0.78, layers.b), 0.94 * exposed);
+                float rough = mix(mix(0.72, ${solderMaskRoughness}, layers.g), ${exposedCopper.roughness}, exposed);
+                // Unbiased rounding of the RG8 normal avoids coherent bands in specular highlights.
+                float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+                vec2 encoded = floor(n.xy * 127.0 + 128.0 + noise) / 255.0;
+                gl_FragColor = vec4(encoded, mix(rough, 0.78, layers.b), ${exposedCopper.metalness} * exposed);
             }`
     });
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), horizontalMaterial);
     quad.frustumCulled = false;
     const previous = renderer.getRenderTarget();
+    const camera = new THREE.Camera();
     try {
+        renderer.setRenderTarget(horizontal);
+        renderer.render(quad, camera);
+        quad.material = material;
         renderer.setRenderTarget(target);
-        renderer.render(quad, new THREE.Camera());
+        renderer.render(quad, camera);
     } finally {
         renderer.setRenderTarget(previous);
+        horizontalMaterial.dispose();
+        horizontal.dispose();
         material.dispose();
         quad.geometry.dispose();
         coverage.dispose();
@@ -96,25 +177,54 @@ function bakeFinish(renderer, coverage, size, side) {
     return target;
 }
 
-const surfaceShader = `
-uniform sampler2D pcbFinish;
+const tileBlendMargin = 0.06;
+const selectionShader = `
 uniform sampler2D pcbSelection;
 uniform bool hasSelection;
 uniform vec3 primaryTint, relatedTint;
-${sweepShader}
+${sweepShader}`;
+const selectionTint = uv => `
+    if (hasSelection) {
+        vec4 marker = texture2D(pcbSelection, ${uv});
+        vec3 tint = mix(relatedTint, primaryTint, marker.r);
+        vec3 glintTint = mix(vec3(0.65, 0.96, 1.0), vec3(1.0, 0.91, 0.62), marker.r);
+        tint = mix(tint, glintTint, marker.g * selectionGlint(marker.b));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, tint, marker.a);
+    }`;
+const surfaceShader = `
+uniform sampler2D pcbFinish;
+${selectionShader}
 uniform sampler2D detailArtwork;
 uniform sampler2D detailFinish;
 uniform vec4 detailRect;
+uniform sampler2D nearArtwork;
+uniform sampler2D nearFinish;
+uniform vec4 nearRect;
 uniform float sideSign;
 
-vec4 surfaceSample(sampler2D overview, sampler2D detail, vec2 uv, vec2 dx, vec2 dy) {
-    vec4 base = textureGrad(overview, uv, dx, dy);
-    if (detailRect.z <= 0.0) return base;
-    vec2 p = (uv - detailRect.xy) / detailRect.zw;
-    vec2 edge = min(p, 1.0 - p);
-    float fade = smoothstep(0.0, 0.015, min(edge.x, edge.y));
-    if (fade <= 0.0) return base;
-    return mix(base, textureGrad(detail, p, dx / detailRect.zw, dy / detailRect.zw), fade);
+float tileWeight(vec2 uv, vec4 rect) {
+    if (rect.z <= 0.0) return 0.0;
+    vec2 p = (uv - rect.xy) / rect.zw;
+    // At a physical board edge there is no neighbouring overview to blend into.
+    vec2 low = mix(vec2(1.0), p, greaterThan(rect.xy, vec2(0.0)));
+    vec2 high = mix(vec2(1.0), 1.0 - p, lessThan(rect.xy + rect.zw, vec2(1.0)));
+    vec2 edge = min(low, high);
+    return smoothstep(0.0, ${tileBlendMargin}, min(edge.x, edge.y));
+}
+vec4 sampleTile(sampler2D tile, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    return textureGrad(tile, (uv - rect.xy) / rect.zw, dx / rect.zw, dy / rect.zw);
+}
+vec4 surfaceSample(sampler2D overview, sampler2D detail, sampler2D nearMap,
+                   vec2 uv, vec2 dx, vec2 dy, float viewWeight, float nearWeight) {
+    if (nearWeight >= 1.0) return sampleTile(nearMap, nearRect, uv, dx, dy);
+    vec4 colour;
+    if (viewWeight >= 1.0) colour = sampleTile(detail, detailRect, uv, dx, dy);
+    else {
+        colour = textureGrad(overview, uv, dx, dy);
+        if (viewWeight > 0.0) colour = mix(colour, sampleTile(detail, detailRect, uv, dx, dy), viewWeight);
+    }
+    if (nearWeight > 0.0) colour = mix(colour, sampleTile(nearMap, nearRect, uv, dx, dy), nearWeight);
+    return colour;
 }
 `;
 
@@ -161,7 +271,9 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
             rasterize(artwork, rect, resolution, THREE.SRGBColorSpace, anisotropy),
             rasterize(artwork, rect, resolution, THREE.NoColorSpace, anisotropy, coverageStyle)
         ]);
-        return [art, bakeFinish(renderer, layers, new THREE.Vector2(width * rect.z, height * rect.w), side)];
+        const size = new THREE.Vector2(width * rect.z, height * rect.w);
+        const origin = new THREE.Vector2(width * (rect.x - 0.5), height * (rect.y - 0.5));
+        return [art, bakeFinish(renderer, layers, size, side, origin, bottom ? -1 : 1)];
     }
     const [map, finish] = await maps(full);
     const uniforms = {
@@ -170,6 +282,8 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
         relatedTint: { value: new THREE.Color(selectionColors.related) },
         pcbFinish: { value: finish.texture }, detailArtwork: { value: map }, detailFinish: { value: finish.texture },
         detailRect: { value: new THREE.Vector4(0, 0, 0, 0) },
+        nearArtwork: { value: map }, nearFinish: { value: finish.texture },
+        nearRect: { value: new THREE.Vector4(0, 0, 0, 0) },
         sideSign: { value: bottom ? -1 : 1 }
     };
     const material = new THREE.MeshStandardMaterial({ map });
@@ -179,8 +293,9 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
             .replace('#include <map_pars_fragment>', '#include <map_pars_fragment>\n' + surfaceShader)
             .replace('#include <map_fragment>', `
                 vec2 uvDx = dFdx(vMapUv), uvDy = dFdy(vMapUv);
-                diffuseColor.rgb *= surfaceSample(map, detailArtwork, vMapUv, uvDx, uvDy).rgb;
-                vec4 finish = surfaceSample(pcbFinish, detailFinish, vMapUv, uvDx, uvDy);`)
+                float viewWeight = tileWeight(vMapUv, detailRect), nearWeight = tileWeight(vMapUv, nearRect);
+                diffuseColor.rgb *= surfaceSample(map, detailArtwork, nearArtwork, vMapUv, uvDx, uvDy, viewWeight, nearWeight).rgb;
+                vec4 finish = surfaceSample(pcbFinish, detailFinish, nearFinish, vMapUv, uvDx, uvDy, viewWeight, nearWeight);`)
             .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = finish.b;')
             .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = finish.a;')
             .replace('#include <normal_fragment_maps>', `
@@ -188,14 +303,21 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
                 float nz = sqrt(max(0.0, 1.0 - dot(xy, xy)));
                 normal = normalize(normal * nz + sideSign * xy.x * viewMatrix[0].xyz + xy.y * viewMatrix[1].xyz);`)
             .replace('#include <tonemapping_fragment>', `#include <tonemapping_fragment>
-                if (hasSelection) {
-                    vec4 marker = texture2D(pcbSelection, vMapUv);
-                    vec3 tint = mix(relatedTint, primaryTint, marker.r);
-                    vec3 glintTint = mix(vec3(0.65, 0.96, 1.0), vec3(1.0, 0.91, 0.62), marker.r);
-                    tint = mix(tint, glintTint, marker.g * selectionGlint(marker.b));
-                    gl_FragColor.rgb = mix(gl_FragColor.rgb, tint, marker.a);
-                }`);
+                ${selectionTint('vMapUv')}`);
     };
+
+    function applySelection(target) {
+        target.customProgramCacheKey = () => 'pcb-mesh-selection';
+        target.onBeforeCompile = shader => {
+            Object.assign(shader.uniforms, uniforms, { boardUvScale: { value:
+                new THREE.Vector2((bottom ? -1 : 1)/width, 1/height) } });
+            shader.vertexShader = 'varying vec2 boardUv; uniform vec2 boardUvScale;\n' + shader.vertexShader
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nboardUv = 0.5 + position.xy * boardUvScale;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 boardUv;\n' + selectionShader)
+                .replace('#include <tonemapping_fragment>', '#include <tonemapping_fragment>\n' + selectionTint('boardUv'));
+        };
+    }
 
     function setSelection(entries) {
         uniforms.hasSelection.value = entries.length > 0;
@@ -244,53 +366,84 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
         return hasSweep;
     }
 
-    // Keep one close-up for the visible face and one rasterization in flight per side.
-    // The overview remains valid everywhere during a pan or while a new tile loads.
-    let wanted = null;
+    // Cover the view first. Only grazing views may also need a finer foreground tile.
+    // Serialize rasterizations and discard superseded results when the camera moves.
+    const tiles = [
+        { rect: uniforms.detailRect, artwork: uniforms.detailArtwork, finish: uniforms.detailFinish },
+        { rect: uniforms.nearRect, artwork: uniforms.nearArtwork, finish: uniforms.nearFinish }
+    ];
+    let wanted = [];
     let busy = false;
-    let detailTarget;
-    let disposed = false;
-    function releaseDetail() {
-        if (!detailTarget) return;
-        uniforms.detailArtwork.value.dispose();
-        detailTarget.dispose();
-        detailTarget = null;
-        uniforms.detailArtwork.value = map;
-        uniforms.detailFinish.value = finish.texture;
-        uniforms.detailRect.value.set(0, 0, 0, 0);
+    function release(tile) {
+        if (!tile.target) return;
+        tile.artwork.value.dispose();
+        tile.target.dispose();
+        tile.target = null;
+        tile.artwork.value = map;
+        tile.finish.value = finish.texture;
+        tile.rect.value.set(0, 0, 0, 0);
     }
-    async function detail(rect) {
-        wanted = rect;
-        if (!rect) {
-            releaseDetail();
+    function retireUnused() {
+        let removed = false;
+        for (const [i, tile] of tiles.entries()) {
+            if (!wanted[i] && tile.target) {
+                release(tile);
+                removed = true;
+            }
+        }
+        if (removed) redraw();
+    }
+    async function detail(rects = []) {
+        wanted = rects;
+        if (!rects.some(Boolean)) {
+            retireUnused();
             return;
         }
-        if (disposed || busy || rect.equals(uniforms.detailRect.value)) return;
+        if (busy) return;
         busy = true;
         try {
-            const [art, target] = await maps(rect);
-            if (!wanted?.equals(rect)) {
-                art.dispose();
-                target.dispose();
-                return;
-            }
-            releaseDetail();
-            uniforms.detailArtwork.value = art;
-            detailTarget = target;
-            uniforms.detailFinish.value = target.texture;
-            uniforms.detailRect.value.copy(rect);
-            redraw();
-        } catch (error) {
-            console.warn('PCB detail texture could not be loaded.', error);
+            let request;
+            do {
+                request = wanted;
+                for (let i = tiles.length - 1; i >= 0; i--) {
+                    const tile = tiles[i];
+                    const rect = request[i];
+                    if (!rect || rect.equals(tile.rect.value)) continue;
+                    try {
+                        const [art, target] = await maps(rect);
+                        if (wanted[i]?.equals(rect)) {
+                            release(tile);
+                            tile.artwork.value = art;
+                            tile.finish.value = target.texture;
+                            tile.target = target;
+                            tile.rect.value.copy(rect);
+                            redraw();
+                        } else {
+                            art.dispose();
+                            target.dispose();
+                        }
+                    } catch (error) {
+                        console.warn('PCB detail texture could not be loaded.', error);
+                    }
+                    if (request !== wanted) break;
+                }
+            } while (request !== wanted);
+            if (wanted.every((rect, i) => !rect || rect.equals(tiles[i].rect.value))) retireUnused();
         } finally {
             busy = false;
-            if (wanted && !wanted.equals(rect)) void detail(wanted);
         }
     }
-    return { material, detail, setSelection, dispose() {
-        disposed = true;
-        wanted = null;
-        releaseDetail();
+    function detailForCamera(camera, z, focus) {
+        const canvas = renderer.domElement;
+        return detail(detailRects(camera, width, height, z, bottom, canvas.width, canvas.height, resolution, wanted, focus));
+    }
+    function textures() {
+        return [map, finish.texture, uniforms.pcbSelection.value,
+            ...tiles.flatMap(tile => [tile.artwork.value, tile.finish.value])];
+    }
+    return { material, textures, clearDetail: () => detail(), detailForCamera, setSelection, applySelection, dispose() {
+        wanted = [];
+        tiles.forEach(release);
         uniforms.pcbSelection.value?.dispose();
         map.dispose();
         finish.dispose();
@@ -300,33 +453,117 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
 
 // Clip the board face against the six camera planes. This also works when the
 // viewport centre misses the board or only a sliver is visible at a grazing angle.
-export function detailRect(camera, width, height, z, bottom) {
-    const matrix = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+function visibleFace(matrix, width, height, z) {
     const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix);
     let polygon = [[-1,-1], [1,-1], [1,1], [-1,1]].map(([x,y]) => new THREE.Vector3(x * width/2, y * height/2, z));
-    for (const plane of frustum.planes) {
-        const clipped = [];
-        for (let i = 0; i < polygon.length; i++) {
-            const a = polygon[i], b = polygon[(i + 1) % polygon.length];
-            const da = plane.distanceToPoint(a), db = plane.distanceToPoint(b);
-            if (da >= 0) clipped.push(a);
-            if ((da >= 0) !== (db >= 0)) clipped.push(a.clone().lerp(b, da / (da - db)));
-        }
-        polygon = clipped;
+    for (const plane of frustum.planes) polygon = clipPolygon(polygon, p => plane.distanceToPoint(p));
+    return polygon;
+}
+
+function clipPolygon(polygon, distance) {
+    const clipped = [];
+    for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+        const da = distance(a), db = distance(b);
+        if (da >= 0) clipped.push(a);
+        if ((da >= 0) !== (db >= 0)) clipped.push(a.clone().lerp(b, da / (da - db)));
     }
-    if (!polygon.length) return null;
-    const box = new THREE.Box3().setFromPoints(polygon);
-    const visible = Math.max(box.max.x - box.min.x, box.max.y - box.min.y);
-    const board = Math.max(width, height);
-    const level = Math.floor(Math.log2(board / (1.5 * visible)));
-    if (level < 1 || !Number.isFinite(level)) return null;
-    const span = board / 2 ** level;
-    const w = Math.min(span / width, 1), h = Math.min(span / height, 1);
-    const center = box.getCenter(new THREE.Vector3());
-    function origin(c, size) {
-        const grid = size / 8;
-        return THREE.MathUtils.clamp(Math.round((c - size / 2) / grid) * grid, 0, 1 - size);
+    return clipped;
+}
+
+// Largest singular value of the screen projection's Jacobian (framebuffer pixels per board mm).
+function pixelsPerMm(matrix, x, y, invW, pixelWidth, pixelHeight) {
+    const m = matrix.elements;
+    const sx = pixelWidth * 0.5 * invW, sy = pixelHeight * 0.5 * invW;
+    const xx = sx * (m[0] - x * m[3]), xy = sx * (m[4] - x * m[7]);
+    const yx = sy * (m[1] - y * m[3]), yy = sy * (m[5] - y * m[7]);
+    return 0.5 * (Math.hypot(xx + yy, yx - xy) + Math.hypot(xx - yy, yx + xy));
+}
+
+// Leave room to pan inside a tile. Judge reuse against its fixed bounds, so
+// small successive movements accumulate and in-flight rasterizations can finish.
+function footprintRect(points, width, height, bottom, previous) {
+    const us = points.map(p => THREE.MathUtils.clamp(0.5 + (bottom ? -p.x : p.x) / width, 0, 1));
+    const vs = points.map(p => THREE.MathUtils.clamp(0.5 + p.y / height, 0, 1));
+    const left = Math.min(...us), right = Math.max(...us);
+    const low = Math.min(...vs), high = Math.max(...vs);
+    function sizeFor(extent) {
+        return Math.min(1, 2 ** (Math.ceil(4 * Math.log2(extent / 0.75)) / 4));
     }
-    return new THREE.Vector4(origin(0.5 + (bottom ? -1 : 1) * center.x / width, w),
-        origin(0.5 + center.y / height, h), w, h);
+    const w = sizeFor(right - left), h = sizeFor(high - low);
+    function fits(min, max, origin, size, desiredSize) {
+        const end = origin + size;
+        const margin = size * tileBlendMargin;
+        return size <= desiredSize * 1.25
+            && (origin === 0 || min >= origin + margin)
+            && (end >= 1 || max <= end - margin);
+    }
+    if (previous && fits(left, right, previous.x, previous.z, w)
+        && fits(low, high, previous.y, previous.w, h)) return previous;
+
+    const x = THREE.MathUtils.clamp((left + right - w) / 2, 0, 1 - w);
+    const y = THREE.MathUtils.clamp((low + high - h) / 2, 0, 1 - h);
+    return new THREE.Vector4(x, y, w, h);
+}
+
+export function detailRects(camera, width, height, z, bottom, pixelWidth, pixelHeight, resolution, previous = [], focus = null) {
+    const matrix = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const face = visibleFace(matrix, width, height, z);
+    if (face.length < 3) return [];
+    const projected = face.map(p => new THREE.Vector4(p.x, p.y, z, 1).applyMatrix4(matrix));
+    const demand = Math.max(...projected.map(p =>
+        pixelsPerMm(matrix, p.x / p.w, p.y / p.w, 1 / p.w, pixelWidth, pixelHeight)));
+    const overviewDensity = resolution / Math.max(width, height);
+    // Separate entry and exit thresholds keep levels from toggling at a boundary.
+    if (demand * (previous.some(Boolean) ? 1.5 : 1.25) <= overviewDensity) return [];
+
+    const view = footprintRect(face, width, height, bottom, previous[0]);
+    if (view.z <= 0 || view.w <= 0) return [];
+    const density = rect => resolution / Math.max(rect.z * width, rect.w * height);
+    const viewDensity = density(view);
+    const tiles = [viewDensity > overviewDensity * (previous[0] ? 1 : 1.125) ? view : null];
+    // The overview of the visible face can span the entire board at grazing angles.
+    // Budget the fine tile from magnification at the inspected screen position.
+    if (demand <= viewDensity * 0.8) return tiles;
+    const screen = focus ? focus.clone().project(camera) : new THREE.Vector3();
+    if (Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1 || Math.abs(screen.z) > 1) screen.set(0, 0, 0);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(screen, camera);
+    const point = new THREE.Vector3();
+    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), point)
+        || Math.abs(point.x) > width / 2 || Math.abs(point.y) > height / 2
+        || Math.abs(point.clone().project(camera).z) > 1) {
+        // Over background, use the visible polygon's projected barycentre.
+        // Perspective-correct interpolation gives foreground vertices more weight.
+        point.set(0, 0, 0);
+        let total = 0;
+        face.forEach((vertex, i) => {
+            const weight = 1 / projected[i].w;
+            point.addScaledVector(vertex, weight);
+            total += weight;
+        });
+        point.divideScalar(total);
+    }
+    const clip = new THREE.Vector4(point.x, point.y, z, 1).applyMatrix4(matrix);
+    const localDensity = pixelsPerMm(matrix, clip.x / clip.w, clip.y / clip.w, 1 / clip.w, pixelWidth, pixelHeight);
+    if (localDensity <= viewDensity * (previous[1] ? 0.8 : 1)) return tiles;
+    const boardSpan = Math.max(width, height);
+    const level = Math.ceil(4 * Math.log2(1.25 * localDensity / overviewDensity));
+    const span = boardSpan / 2 ** (level / 4);
+    const w = Math.min(span / width, view.z), h = Math.min(span / height, view.w);
+    if (w === view.z && h === view.w) return tiles;
+    const u = 0.5 + (bottom ? -point.x : point.x) / width, v = 0.5 + point.y / height;
+    const near = new THREE.Vector4(THREE.MathUtils.clamp(u - w / 2, view.x, view.x + view.z - w),
+        THREE.MathUtils.clamp(v - h / 2, view.y, view.y + view.w - h), w, h);
+    const last = previous[1];
+    // Keep the inspected neighbourhood (central half of the new tile) sharp during slight moves.
+    if (last && density(last) >= 0.95 * localDensity && density(last) <= 2 * localDensity
+        && near.x + w * 0.25 >= last.x && near.x + w * 0.75 <= last.x + last.z
+        && near.y + h * 0.25 >= last.y && near.y + h * 0.75 <= last.y + last.w
+        && u >= last.x && u <= last.x + last.z && v >= last.y && v <= last.y + last.w) {
+        tiles.push(last);
+    } else {
+        tiles.push(near);
+    }
+    return tiles;
 }

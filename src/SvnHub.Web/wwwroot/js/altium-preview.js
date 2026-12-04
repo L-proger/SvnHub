@@ -176,8 +176,37 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     let view = null;
     let loading = null;
     const componentsToggle = root.querySelector('[data-altium-components]');
+    const geometryToggle = root.querySelector('[data-altium-geometry]');
     let boardControls = null;
-    componentsToggle?.addEventListener('change', () => boardControls?.setComponentsVisible(componentsToggle.checked));
+    let geometryPending = false;
+    geometryToggle?.addEventListener('change', async () => {
+        geometryToggle.disabled = true;
+        geometryPending = true;
+        setStatus('');
+        try {
+            await boardControls.setGeometryVisible(geometryToggle.checked);
+            geometryPending = false;
+            setStatus(view?.notice);
+        } catch (error) {
+            geometryPending = false;
+            geometryToggle.checked = false;
+            setStatus('Could not build the mesh surface. ' + error.message);
+        } finally {
+            geometryToggle.disabled = false;
+        }
+    });
+    if (componentsToggle) {
+        componentsToggle.addEventListener('change', () => boardControls?.setComponentsVisible(componentsToggle.checked));
+        document.addEventListener('keydown', event => {
+            if (mode !== '3d' || event.code !== 'KeyZ' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+                || event.repeat || event.isComposing || event.defaultPrevented) return;
+            const target = event.target;
+            if (target !== document.body && !root.contains(target)) return;
+            if (target !== componentsToggle && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+            event.preventDefault();
+            componentsToggle.click();
+        });
+    }
 
     function select(items, active) {
         for (const item of items) {
@@ -192,6 +221,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     function setStatus(message) {
+        if (geometryPending) message = 'Building board geometry…';
         status.textContent = message;
         status.hidden = mode !== '3d' || !message;
     }
@@ -201,6 +231,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         select(modes, button);
         stage.hidden = mode !== '3d';
         componentsToggle.parentElement.hidden = stage.hidden;
+        geometryToggle.parentElement.hidden = stage.hidden;
         frame.hidden = mode === '3d';
         if (mode === '2d') {
             status.hidden = true;
@@ -217,12 +248,14 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
             loading = import(moduleUrl.href).then(module => module.createBoardView(
                 stage, stage.dataset.altiumUrl, setStatus, controls => {
                     boardControls = controls;
+                    geometryToggle.disabled = false;
                     controls.setComponentsVisible(componentsToggle.checked);
                 }));
             view = await loading;
             setStatus(view.notice);
         } catch (error) {
             boardControls = null;
+            geometryToggle.disabled = true;
             setStatus('Could not open the 3D board. ' + error.message);
         } finally {
             loading = null;
@@ -236,7 +269,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         const hasSelection = fragment.has('object');
         side = hasSelection && fragment.get('side') === 'bottom' ? 'bottom' : 'top';
         select(buttons, buttons.find(button => button.dataset.altiumSide === side));
-        const initialMode = hasSelection && fragment.get('mode') === '2d' ? '2d' : '3d';
+        const initialMode = hasSelection && fragment.get('mode') === '3d' ? '3d' : '2d';
         void showMode(modes.find(button => button.dataset.altiumMode === initialMode));
     }
     if (modes.length) {

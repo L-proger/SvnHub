@@ -1,51 +1,168 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { BoardControls } from './altium-board-controls.js';
+import { BoardControls, fitBoardClipPlanes } from './altium-board-controls.js';
 import { studioEnvironment, studioLights, fitStudioShadows, applyStudioShadows, applyBoardOcclusion } from './altium-board-lighting.js';
-import { boardSurface, detailRect } from './altium-board-surface.js';
+import { boardSurface, exposedCopper } from './altium-board-surface.js';
 import { importStepModels } from './altium-step-pool.js';
+import { sceneStats } from './altium-scene-stats.js';
 
 const radians = THREE.MathUtils.degToRad;
 const vectors = points => points.map(([x, y]) => new THREE.Vector2(x, y));
+const boreKind = { square: 1, slot: 2, via: 3 };
 
-function drillPath(hole) {
+function drillPath(hole, wallNormals) {
     const radius = hole.diameter / 2;
-    const path = new THREE.Path();
-    if (hole.kind === 1) {
-        path.setFromPoints(vectors([[-radius,-radius], [-radius,radius], [radius,radius], [radius,-radius]]));
+    const rotation = radians(hole.rotation);
+    let points = [];
+    if (hole.kind === boreKind.square) {
+        points = vectors([[-radius, -radius], [-radius, radius], [radius, radius], [radius, -radius]]);
     } else {
-        const offset = hole.kind === 2 ? Math.max(0, (hole.length - hole.diameter) / 2) : 0;
-        path.absarc(offset, 0, radius, -Math.PI / 2, Math.PI / 2, false);
-        path.absarc(-offset, 0, radius, Math.PI / 2, Math.PI * 1.5, false);
+        const offset = hole.kind === boreKind.slot ? Math.max(0, (hole.length - hole.diameter) / 2) : 0;
+        // An open contour with no duplicate seam vertices, shared by the faces and the wall normals.
+        // Limit the chord error in mm and keep vertices at all four quadrant extrema.
+        const via = hole.kind === boreKind.via;
+        const maxChordError = via ? 0.002 : 0.0005;
+        const quadrantSegments = Math.max(via ? 4 : 8, Math.ceil(Math.PI / (4 *
+            Math.acos(1 - Math.min(1, maxChordError / radius)))));
+        const halfSegments = 2 * quadrantSegments;
+        for (const sign of [1, -1]) {
+            for (let i = 0; i < halfSegments + (offset > 0 ? 1 : 0); i++) {
+                const angle = i * Math.PI / halfSegments - sign * Math.PI / 2;
+                points.push(new THREE.Vector2(sign * offset + radius * Math.cos(angle), radius * Math.sin(angle)));
+                if (wallNormals) wallNormals.push(new THREE.Vector2(-Math.cos(angle + rotation), -Math.sin(angle + rotation)));
+            }
+        }
     }
     const origin = new THREE.Vector2(...hole.position);
-    const angle = radians(hole.rotation);
-    return new THREE.Path(path.getPoints(8).map(p => p.rotateAround(new THREE.Vector2(), angle).add(origin)));
+    const zero = new THREE.Vector2();
+    return new THREE.Path(points.map(p => p.rotateAround(zero, rotation).add(origin)));
 }
 
-function boardMesh(data, surfaces) {
+function maskCaps(hole, cap) {
+    if (cap === true) return [new THREE.Shape(drillPath(hole).getPoints())];
+    if (!cap?.length) return [];
+    const paths = new THREE.ShapePath();
+    let outerArea = 0;
+    for (const ring of cap) {
+        if (ring.length < 3) continue;
+        paths.moveTo(...ring[0]);
+        for (let i = 1; i < ring.length; i++) paths.lineTo(...ring[i]);
+        paths.currentPath.closePath();
+        const area = THREE.ShapeUtils.area(vectors(ring));
+        if (Math.abs(area) > Math.abs(outerArea)) outerArea = area;
+    }
+    return paths.toShapes(outerArea > 0);
+}
+
+// Wind the outline with solid material on its left, and hole contours the other way.
+// Each wall is built from its own contour and carries that feature's material.
+function appendWalls(batch, points, low, high, interior, vertexNormals) {
+    const ring = points.slice();
+    if (ring.length > 1 && ring[0].equals(ring.at(-1))) ring.pop();
+    if (ring.length < 3) return;
+    if (THREE.ShapeUtils.isClockWise(ring) !== interior) {
+        ring.reverse();
+        vertexNormals = vertexNormals?.slice().reverse();
+    }
+    for (let i = 0; i < ring.length; i++) {
+        const j = (i + 1) % ring.length, a = ring[i], b = ring[j];
+        if (a.equals(b)) continue;
+        const na = vertexNormals?.[i] ?? new THREE.Vector2(b.y - a.y, a.x - b.x).normalize();
+        const nb = vertexNormals?.[j] ?? na;
+        batch.positions.push(a.x, a.y, low, b.x, b.y, low, b.x, b.y, high,
+                             a.x, a.y, low, b.x, b.y, high, a.x, a.y, high);
+        batch.normals.push(na.x, na.y, 0, nb.x, nb.y, 0, nb.x, nb.y, 0,
+                           na.x, na.y, 0, nb.x, nb.y, 0, na.x, na.y, 0);
+    }
+}
+
+function boardFace(geometry, width, height, z, bottom) {
+    const { position, uv } = geometry.attributes;
+    for (let i = 0; i < position.count; i++)
+        uv.setXY(i, 0.5 + (bottom ? -1 : 1) * position.getX(i) / width, 0.5 + position.getY(i) / height);
+    if (bottom) {
+        const indices = geometry.index.array;
+        for (let i = 0; i < indices.length; i += 3) [indices[i], indices[i + 1]] = [indices[i + 1], indices[i]];
+        geometry.computeVertexNormals();
+    }
+    return geometry.translate(0, 0, z);
+}
+
+function boardMesh(data, surfaces, bores) {
     const { width, height, thickness } = data;
     const rectangle = [[-width/2,-height/2], [width/2,-height/2], [width/2,height/2], [-width/2,height/2]];
-    const shape = new THREE.Shape(vectors(data.outline.length >= 3 ? data.outline : rectangle));
-    shape.holes = data.cutouts.map(points => new THREE.Path(vectors(points))).concat(data.holes.map(drillPath));
-    const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, curveSegments: 8 });
-    const { position, normal, uv } = geometry.attributes;
-    // The SVG bottom view is mirrored around its centre. UVs on both caps use the same
-    // framing bounds as RenderRealisticAsync, including pads protruding beyond the outline.
-    geometry.clearGroups();
-    let previous = -1;
-    for (let i = 0; i < position.count; i += 3) {
-        const z = normal.getZ(i);
-        const index = z > 0.99 ? 0 : z < -0.99 ? 1 : 2;
-        if (index !== previous) geometry.addGroup(i, 0, index);
-        geometry.groups.at(-1).count += 3;
-        previous = index;
-        for (let j = i; j < i + 3; j++)
-            uv.setXY(j, 0.5 + (index === 1 ? -1 : 1) * position.getX(j) / width, 0.5 + position.getY(j) / height);
+    const outline = vectors(data.outline.length >= 3 ? data.outline : rectangle);
+    const cutouts = data.cutouts.map(points => new THREE.Path(vectors(points)));
+    const top = new THREE.Shape(outline), bottom = new THREE.Shape(outline);
+    top.holes = [...cutouts];
+    bottom.holes = [...cutouts];
+    const core = { positions: [], normals: [] }, plating = { positions: [], normals: [] };
+    const low = surfaces ? 0 : data.bottom.maskMm + data.bottom.copperMm;
+    const high = surfaces ? thickness : thickness - data.top.maskMm - data.top.copperMm;
+    appendWalls(core, outline, low, high, false);
+    for (const cutout of cutouts) appendWalls(core, cutout.getPoints(), low, high, true);
+    let hasBlind = false;
+    // A sealed bore can be seen through the mesh's translucent mask. The
+    // composited texture already contains the appearance of both closed ends.
+    const holes = surfaces ? data.holes.filter(hole =>
+        (hole.ceilingZ == null && hole.topCap !== true) || (hole.floorZ == null && hole.bottomCap !== true)) : data.holes;
+    for (const hole of holes) {
+        const wallNormals = hole.kind === boreKind.square ? undefined : [];
+        const path = drillPath(hole, wallNormals);
+        const ring = path.getPoints();
+        const batch = hole.plated ? plating : core;
+        if (hole.ceilingZ == null) top.holes.push(path);
+        if (hole.floorZ == null) bottom.holes.push(path);
+        appendWalls(batch, ring, hole.floorZ ?? low, hole.ceilingZ ?? high, true, wallNormals);
+        if (bores) {
+            const points = ring.map(p => p.toArray());
+            const normals = wallNormals && new Float32Array(2 * wallNormals.length);
+            wallNormals?.forEach((normal, j) => normal.toArray(normals, j * 2));
+            for (const [i, cap] of [hole.topCap, hole.bottomCap].entries())
+                if ((i ? hole.floorZ : hole.ceilingZ) == null)
+                    bores[i].push({ ring: points, normals, cap: cap === true ? [points] : cap });
+        }
+        if (hole.floorZ != null || hole.ceilingZ != null) {
+            // A blind drill ends on its landing layer. Its far surface stays intact.
+            hasBlind = true;
+            const z = hole.floorZ ?? hole.ceilingZ;
+            const up = hole.floorZ != null;
+            if (THREE.ShapeUtils.isClockWise(ring) === up) ring.reverse();
+            const [x, y] = hole.position;
+            for (let i = 0; i < ring.length; i++) {
+                const a = ring[i], b = ring[(i + 1) % ring.length];
+                batch.positions.push(x, y, z, a.x, a.y, z, b.x, b.y, z);
+                const nz = up ? 1 : -1;
+                batch.normals.push(0, 0, nz, 0, 0, nz, 0, 0, nz);
+            }
+        }
     }
-    const materials = surfaces.map(surface => surface.material);
-    materials.push(new THREE.MeshStandardMaterial({ color: data.coreColor, roughness: 0.75,
-        opacity: data.coreOpacity, transparent: data.coreOpacity < 1 }));
-    return new THREE.Mesh(geometry, materials);
+
+    const board = new THREE.Group();
+    for (const batch of [core, plating]) {
+        if (!batch.positions.length) continue;
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
+        geometry.setAttribute('normal', new THREE.Float32BufferAttribute(batch.normals, 3));
+        const material = new THREE.MeshStandardMaterial(batch === plating
+            ? { color: data.platingColor, ...exposedCopper }
+            : { color: data.coreColor, roughness: 0.75 });
+        board.add(new THREE.Mesh(geometry, material));
+    }
+
+    if (!surfaces) return board;
+    const topGeometry = new THREE.ShapeGeometry(top);
+    const faces = [topGeometry, hasBlind ? new THREE.ShapeGeometry(bottom) : topGeometry.clone()];
+    for (const [side, key] of ['topCap', 'bottomCap'].entries()) {
+        const z = side === 0 ? thickness : 0;
+        const material = surfaces[side].material;
+        board.add(new THREE.Mesh(boardFace(faces[side], width, height, z, side === 1), material));
+        const caps = holes.flatMap(hole => maskCaps(hole, hole[key]));
+        if (caps.length) {
+            material.side = THREE.DoubleSide;
+            board.add(new THREE.Mesh(boardFace(new THREE.ShapeGeometry(caps), width, height, z, side === 1), material));
+        }
+    }
+    return board;
 }
 
 function meshGeometry(mesh) {
@@ -102,7 +219,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
-    stage.replaceChildren(renderer.domElement);
+    stage.prepend(renderer.domElement);
     const scene = new THREE.Scene();
     const assembly = new THREE.Group();
     scene.add(assembly);
@@ -112,28 +229,39 @@ export async function createBoardView(stage, url, status, onInteractive) {
     scene.add(highlights);
     const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
     camera.up.set(0, 1, 0);
-    const controls = new BoardControls(camera, renderer.domElement, assembly);
+    const controls = new BoardControls(camera, renderer.domElement, assembly, components, data);
+    const bounds = new THREE.Box3();
+    const boardBounds = new THREE.Box3();
+    const partBounds = [boardBounds];
     let shadowsDirty = false;
     function render() {
         if (!stage.clientWidth || !stage.clientHeight) return;
+        fitBoardClipPlanes(camera, components.visible ? bounds : boardBounds, components.visible ? partBounds : null);
         if (shadowsDirty) renderer.shadowMap.needsUpdate = true;
-        renderer.render(scene, camera);
+        if (geometryActive && coating) coating.render(scene, camera);
+        else renderer.render(scene, camera);
         shadowsDirty = false;
+        stats?.frame();
     }
-    let surfaces;
+    let surfaces, texturedBoard, geometryBoard, coating, geometryActive = false;
     let detailTimer;
-    function updateView() {
-        render();
-        clearTimeout(detailTimer);
-        if (!surfaces || !stage.clientWidth || !stage.clientHeight) return;
+    function scheduleDetail() {
+        if (geometryActive || detailTimer || !surfaces || !stage.clientWidth || !stage.clientHeight) return;
         detailTimer = setTimeout(() => {
+            detailTimer = null;
             const bottom = camera.position.z < 0;
             const z = bottom ? 0 : data.thickness;
-            surfaces[bottom ? 0 : 1].detail(null);
-            surfaces[bottom ? 1 : 0].detail(detailRect(camera, data.width, data.height, z, bottom));
+            surfaces[bottom ? 0 : 1].clearDetail();
+            surfaces[bottom ? 1 : 0].detailForCamera(camera, z, controls.inspectionPoint);
         }, 100);
     }
+    function updateView() {
+        render();
+        scheduleDetail();
+    }
     controls.addEventListener('change', updateView);
+    // A zoom gesture can select a new point even at the travel limit.
+    controls.addEventListener('end', scheduleDetail);
     let framed = false;
     const resize = new ResizeObserver(() => {
         if (!stage.clientWidth || !stage.clientHeight) return;
@@ -145,20 +273,20 @@ export async function createBoardView(stage, url, status, onInteractive) {
     });
     const lighting = studioEnvironment(renderer);
     scene.environment = lighting.texture;
-    scene.environmentIntensity = 0.75;
+    scene.environmentIntensity = 1.1;
     scene.background = lighting.texture;
     scene.backgroundBlurriness = 0.46;
     scene.backgroundIntensity = 0.62;
     const lights = studioLights(scene);
-    const bounds = new THREE.Box3();
-    const boardBounds = new THREE.Box3();
     const footprints = { value: [] };
     const shadowMaterials = new Set();
+    let hasShadowCasters = false;
     function addObject(parent, object) {
         object.traverse(mesh => {
             if (!mesh.isMesh) return;
             const faces = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            mesh.castShadow = faces.some(face => face.opacity >= 0.95);
+            mesh.castShadow = parent === components && faces.some(face => face.opacity >= 0.95);
+            hasShadowCasters ||= mesh.castShadow;
             mesh.receiveShadow = true;
             for (const face of faces) {
                 if (!shadowMaterials.has(face)) {
@@ -168,41 +296,37 @@ export async function createBoardView(stage, url, status, onInteractive) {
             }
         });
         parent.add(object);
-        bounds.expandByObject(object);
+        if (parent === components) {
+            const box = new THREE.Box3().setFromObject(object);
+            partBounds.push(box);
+            bounds.union(box);
+        } else {
+            bounds.expandByObject(object);
+        }
     }
     function updateShadows() {
-        footprints.value = fitStudioShadows(lights, components.visible ? bounds : boardBounds);
-        shadowsDirty = true;
+        const castShadows = components.visible && hasShadowCasters;
+        footprints.value = fitStudioShadows(lights, components.visible ? bounds : boardBounds, boardBounds, castShadows);
+        shadowsDirty = castShadows;
     }
     function reset(side) {
         if (!stage.clientWidth || !stage.clientHeight) return;
         framed = true;
         const visibleBounds = components.visible ? bounds : boardBounds;
-        const center = visibleBounds.getCenter(new THREE.Vector3());
-        const halfSize = visibleBounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
-        const radius = Math.max(halfSize.length(), 0.01);
-        const aspect = stage.clientWidth / (stage.clientHeight || 1) || 1;
+        const center = boardBounds.getCenter(new THREE.Vector3());
+        const { min, max } = visibleBounds;
+        camera.aspect = stage.clientWidth / stage.clientHeight;
         const sign = side === 'bottom' ? -1 : 1;
-        const direction = new THREE.Vector3(0.28 * sign, -0.66, sign).normalize();
-        const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize();
-        const up = new THREE.Vector3().crossVectors(direction, right);
-        const tanFov = Math.tan(radians(camera.fov / 2));
-        let distance = 0;
-        for (const x of [-halfSize.x, halfSize.x]) {
-            for (const y of [-halfSize.y, halfSize.y]) {
-                for (const z of [-halfSize.z, halfSize.z]) {
-                    const corner = new THREE.Vector3(x, y, z);
-                    const extent = Math.max(Math.abs(corner.dot(right)) / aspect, Math.abs(corner.dot(up)));
-                    distance = Math.max(distance, corner.dot(direction) + 1.1 * extent / tanFov);
-                }
-            }
-        }
-        camera.near = radius / 1000;
-        camera.far = Math.max(distance, radius) * 100;
+        // Frame protruding components while keeping the PCB itself centred.
+        const halfWidth = Math.max(center.x - min.x, max.x - center.x);
+        const halfHeight = Math.max(center.y - min.y, max.y - center.y);
+        const depth = sign > 0 ? max.z - center.z : center.z - min.z;
+        const distance = depth + 1.1 * Math.max(halfWidth / camera.aspect, halfHeight) / Math.tan(radians(camera.fov / 2));
         camera.updateProjectionMatrix();
-        camera.position.copy(direction).multiplyScalar(distance).add(center);
+        camera.position.set(center.x, center.y, center.z + sign * distance);
         controls.target.copy(center);
-        controls.minDistance = radius * 0.015;
+        controls.inspectionPoint = null;
+        controls.minDistance = 0.5; // mm of optical depth at the inspected surface
         controls.maxDistance = distance * 10;
         controls.update();
         render();
@@ -210,6 +334,12 @@ export async function createBoardView(stage, url, status, onInteractive) {
     const missing = new Set(data.missing);
     const selectionPhase = { value: -1 };
     let occlusion, detachProbe;
+    const statsPanel = stage.querySelector('[data-scene-stats]');
+    const stats = statsPanel && sceneStats(statsPanel, scene, () => [
+        lighting.texture, ...lights.flatMap(light => [light.shadow.map?.texture, light.shadow.map?.depthTexture]),
+        ...(surfaces ?? []).flatMap(surface => surface.textures()), ...(occlusion?.textures ?? []),
+        ...(geometryActive && coating ? coating.textures : [])
+    ]);
     let occlusionProgress = 0;
     function setComponentsVisible(visible) {
         if (components.visible === visible) return;
@@ -218,6 +348,38 @@ export async function createBoardView(stage, url, status, onInteractive) {
         if (occlusion) occlusion.strength.value = visible ? occlusionProgress : 0;
         updateShadows();
         render();
+    }
+    async function setGeometryVisible(visible) {
+        if (visible && !geometryBoard) {
+            const { buildMeshSurface } = await import('./altium-board-mesh.js');
+            const bores = [[], []];
+            const walls = boardMesh(data, null, bores);
+            try {
+                if ([data.top, data.bottom].some(s => s.maskOpacity > 0 && s.maskOpacity < 1) &&
+                    renderer.extensions.has('EXT_color_buffer_float')) {
+                    const { boardCoating } = await import('./altium-board-coating.js');
+                    coating = boardCoating(renderer);
+                    walls.traverse(m => { if (m.isMesh) coating.applyToReceiver(m.material); });
+                }
+                walls.add(await buildMeshSurface(data, bores, surfaces, coating));
+            } catch (error) {
+                coating?.dispose();
+                coating = undefined;
+                walls.traverse(m => { m.geometry?.dispose(); m.material?.dispose(); });
+                throw error;
+            }
+            addObject(assembly, walls);
+            if (occlusion) walls.traverse(m => { if (m.material) occlusion.apply(m.material); });
+            geometryBoard = walls;
+        }
+        geometryActive = visible;
+        texturedBoard.visible = !visible;
+        if (geometryBoard) geometryBoard.visible = visible;
+        if (!visible) coating?.releaseBuffers();
+        clearTimeout(detailTimer);
+        detailTimer = null;
+        if (visible) surfaces.forEach(surface => surface.clearDetail());
+        updateView();
     }
     function addExtrusion(body) {
         const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(vectors(body.outline)),
@@ -230,14 +392,15 @@ export async function createBoardView(stage, url, status, onInteractive) {
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
             boardSurface(side, data.width, data.height, i === 1, renderer, render, selectionPhase)));
-        addObject(assembly, boardMesh(data, surfaces));
+        texturedBoard = boardMesh(data, surfaces);
+        addObject(assembly, texturedBoard);
         boardBounds.copy(bounds);
         for (const body of data.bodies)
             if (body.model < 0 && body.outline) addExtrusion(body);
         updateShadows();
         resize.observe(stage);
         reset(stage.dataset.side);
-        onInteractive?.({ reset, setComponentsVisible });
+        onInteractive?.({ reset, setComponentsVisible, setGeometryVisible });
         const { attachBoardProbe } = await import('./altium-board-probe.js');
         detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick);
         const materials = new Map();
@@ -261,7 +424,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
         const visible = components.visible;
         components.visible = true;
         try {
-            occlusion = applyBoardOcclusion(renderer, assembly, bounds, data.thickness);
+            occlusion = applyBoardOcclusion(renderer, assembly, bounds);
         } finally {
             components.visible = visible;
         }
@@ -281,6 +444,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
         return { reset, notice: notes.join(' ') };
     } catch (error) {
         detachProbe?.();
+        coating?.dispose();
         clearTimeout(detailTimer);
         surfaces?.forEach(surface => surface.dispose());
         resize.disconnect();
@@ -288,7 +452,8 @@ export async function createBoardView(stage, url, status, onInteractive) {
         occlusion?.dispose();
         lighting.dispose();
         renderer.dispose();
-        stage.replaceChildren();
+        stats?.dispose();
+        renderer.domElement.remove();
         throw error;
     }
 }

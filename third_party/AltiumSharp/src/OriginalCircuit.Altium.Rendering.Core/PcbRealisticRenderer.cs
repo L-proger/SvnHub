@@ -27,6 +27,11 @@ namespace OriginalCircuit.Altium.Rendering;
 /// </remarks>
 public sealed class PcbRealisticRenderer
 {
+    /// <summary>Optional outline painter. The context is already at the rotated, mirrored text origin.</summary>
+    public Action<PcbText, uint>? PaintTrueType { get; init; }
+
+    /// <summary>The output backend composites finished drill apertures separately.</summary>
+    public bool ExternalDrills { get; init; }
     private readonly CoordTransform _transform;
     private readonly PcbRealisticStyle _style;
     private readonly uint _backgroundArgb;
@@ -36,9 +41,6 @@ public sealed class PcbRealisticRenderer
     private const int CircleSteps = 40;
     // Segments per 180° round end cap when stroking a solder-mask-layer track/arc into an opening contour.
     private const int CapSteps = 16;
-    // A TrueType PCB string's Height is the font CELL height; Altium renders the em (point size) a bit smaller.
-    private const double TtEmScale = 0.8;
-
     /// <summary>
     /// Creates a renderer that maps world coordinates with <paramref name="transform"/> and paints with
     /// <paramref name="style"/>. <paramref name="backgroundArgb"/> is the page background, painted into
@@ -135,7 +137,7 @@ public sealed class PcbRealisticRenderer
         // Bottom view: mirror about the canvas centre so the board reads as if physically flipped over.
         if (bottom) { context.SaveState(); ApplyHorizontalFlip(context); }
 
-        var collected = Collect(document);
+        var collected = Collect(document, sideSignalLayer);
         var outline = MapOutline(document.GetBoardOutline());
         var padRuleExp = ResolveSolderMaskRuleExpansion(document, forVia: false);
         var viaRuleExp = ResolveSolderMaskRuleExpansion(document, forVia: true);
@@ -169,6 +171,10 @@ public sealed class PcbRealisticRenderer
         //            it shows as exposed plating; where the mask covers it, the translucent mask tints it.
         context.BeginGroup("copper");
         DrawCopperLayer(context, collected, metal, copperLayer, copperShownArgb, substrateArgb);
+        // A via has an annulus at this surface. Its bore interrupts even a solid copper pour.
+        // Painting it before the mask retains the mask tint in 2D and the copper edge in the 3D finish map.
+        if (_style.ShowDrillHoles && _style.ShowSolderMask && outline is not null)
+            foreach (var via in collected.Vias) DrawViaHole(context, via, holeArgb);
         context.EndGroup();
 
         // Layer 3 ── Solder mask: a SOLID translucent sheet over the whole board, then the openings are
@@ -188,7 +194,7 @@ public sealed class PcbRealisticRenderer
             if (openings.Count > 0)
             {
                 context.SaveState();
-                context.SetClipPath(openings);                                            // union of openings
+                context.SetClipPath(openings, metal.Where(m => m.HasOpening).Select(m => m.OpeningArcSteps).ToArray());
                 RenderSubstrate(context, outline, substrateArgb);                         // exposed laminate
                 DrawCopperLayer(context, collected, metal, copperLayer, copperShownArgb, substrateArgb); // exposed plating
                 context.RestoreState();
@@ -209,8 +215,8 @@ public sealed class PcbRealisticRenderer
             context.EndGroup();
         }
 
-        // Layer 5 ── Drilled holes / barrels, punched through everything.
-        if (_style.ShowDrillHoles)
+        // Layer 5 ── Drill openings visible from this side.
+        if (_style.ShowDrillHoles && !ExternalDrills)
         {
             context.BeginGroup("drills");
             foreach (var pad in collected.Pads) DrawPadHole(context, pad, holeArgb);
@@ -276,7 +282,18 @@ public sealed class PcbRealisticRenderer
             if (r.Layer == copperLayer && !r.IsKeepout && r.Kind != 1) DrawRegion(context, r, color);
         foreach (var (text, owner) in collected.Texts)
             if (text.Layer == copperLayer && IsTextVisible(text, owner)) DrawText(context, text, color, knockoutColor);
-        foreach (var m in metal) context.FillPolygon(m.CopperXs, m.CopperYs, color);
+        foreach (var m in metal) context.FillRoundedContour(m.CopperXs, m.CopperYs, color, m.CopperArcSteps);
+    }
+
+    /// <summary>Finished mask apertures in the renderer's coordinates, before the bottom-view mirror.</summary>
+    public List<(double[] X, double[] Y)> GetMaskOpenings(PcbDocument document)
+    {
+        bool bottom = _style.ViewSide == PcbViewSide.Bottom;
+        int layer = bottom ? 32 : 1;
+        var collected = Collect(document, layer);
+        var metal = CollectMetal(collected, bottom, layer, ResolveSolderMaskRuleExpansion(document, false),
+            ResolveSolderMaskRuleExpansion(document, true));
+        return CollectOpenings(collected, metal, bottom ? 38 : 37);
     }
 
     // All mask openings (screen space) for this side: non-tented pad/via expansions plus the negative
@@ -288,6 +305,16 @@ public sealed class PcbRealisticRenderer
         foreach (var m in metal) if (m.HasOpening) openings.Add((m.OpeningXs, m.OpeningYs));
         AddSolderLayerOpenings(collected, solderLayer, openings);
         for (int i = 0; i < openings.Count; i++) openings[i] = NormalizeWinding(openings[i]);
+        foreach (var region in collected.Regions)
+            if (region.Layer == solderLayer && region.Outline.Count >= 3 && region.Holes is not null)
+                foreach (var hole in region.Holes)
+                {
+                    if (hole.Count < 3) continue;
+                    var contour = NormalizeWinding(MapContour(hole));
+                    Array.Reverse(contour.X);
+                    Array.Reverse(contour.Y);
+                    openings.Add(contour);
+                }
         return openings;
     }
 
@@ -313,15 +340,15 @@ public sealed class PcbRealisticRenderer
     private void AddSolderLayerOpenings(Collected c, int solderLayer, List<(double[] X, double[] Y)> contours)
     {
         foreach (var t in c.Tracks)
-            if (t.Layer == solderLayer)
+            if (t.Layer == solderLayer && t.Width > Coord.Zero)
             {
                 var (x1, y1) = _transform.WorldToScreen(t.Start.X, t.Start.Y);
                 var (x2, y2) = _transform.WorldToScreen(t.End.X, t.End.Y);
-                contours.Add(StrokePolyline(new[] { (x1, y1), (x2, y2) }, Math.Max(0.5, _transform.ScaleValue(t.Width) / 2.0)));
+                contours.Add(StrokePolyline(new[] { (x1, y1), (x2, y2) }, _transform.ScaleValue(t.Width) / 2.0));
             }
         foreach (var a in c.Arcs)
-            if (a.Layer == solderLayer)
-                contours.Add(StrokePolyline(SampleArcScreen(a), Math.Max(0.5, _transform.ScaleValue(a.Width) / 2.0)));
+            if (a.Layer == solderLayer && a.Width > Coord.Zero)
+                contours.Add(StrokePolyline(SampleArcScreen(a), _transform.ScaleValue(a.Width) / 2.0));
         foreach (var f in c.Fills)
             if (f.Layer == solderLayer)
                 contours.Add(FillRectScreen(f));
@@ -359,7 +386,7 @@ public sealed class PcbRealisticRenderer
     // object), so a naive collect would draw component pads twice; a from-scratch board, conversely, may
     // hold primitives only under a component. Reference de-dup covers both. Component children are already
     // baked into world coordinates by the reader, so they collect flat alongside doc-level ones.
-    private static Collected Collect(PcbDocument document)
+    private static Collected Collect(PcbDocument document, int sideSignalLayer)
     {
         var c = new Collected();
         var components = document.Components;
@@ -380,7 +407,11 @@ public sealed class PcbRealisticRenderer
             foreach (var f in fills.Cast<PcbFill>()) if (seenFills.Add(f)) c.Fills.Add(f);
             foreach (var r in regions.Cast<PcbRegion>()) if (seenRegions.Add(r)) c.Regions.Add(r);
             foreach (var p in pads.Cast<PcbPad>()) if (seenPads.Add(p)) c.Pads.Add(p);
-            foreach (var v in vias.Cast<PcbVia>()) if (seenVias.Add(v)) c.Vias.Add(v);
+            foreach (var via in vias.Cast<PcbVia>())
+            {
+                if ((via.StartLayer == sideSignalLayer || via.EndLayer == sideSignalLayer) && seenVias.Add(via))
+                    c.Vias.Add(via);
+            }
         }
 
         AddPrims(document.Tracks, document.Arcs, document.Fills, document.Regions, document.Pads, document.Vias);
@@ -404,18 +435,10 @@ public sealed class PcbRealisticRenderer
 
     // ── Metal features (pad/via copper + mask openings) ─────────────
 
-    private readonly struct MetalFeature
+    private readonly record struct MetalFeature(double[] CopperXs, double[] CopperYs, int CopperArcSteps,
+        double[] OpeningXs, double[] OpeningYs, int OpeningArcSteps)
     {
-        public readonly double[] CopperXs;
-        public readonly double[] CopperYs;
-        public readonly double[] OpeningXs;
-        public readonly double[] OpeningYs;
-        public readonly bool HasOpening;
-
-        public MetalFeature(double[] cx, double[] cy, double[] ox, double[] oy, bool hasOpening)
-        {
-            CopperXs = cx; CopperYs = cy; OpeningXs = ox; OpeningYs = oy; HasOpening = hasOpening;
-        }
+        public bool HasOpening => OpeningXs.Length > 0;
     }
 
     // Builds the bare-copper and (when not tented) mask-opening contour for every pad/via that has copper
@@ -435,28 +458,27 @@ public sealed class PcbRealisticRenderer
             var shape = bottom ? pad.ShapeBottom : pad.ShapeTop;
             if (size.X <= Coord.Zero || size.Y <= Coord.Zero) continue;
 
-            var copper = PadContour(pad.Location, size.X, size.Y, shape, pad.CornerRadiusPercentage,
-                Coord.Zero, pad.Rotation);
+            var cornerPercent = pad.GetCornerRadiusPercentage(sideSignalLayer);
+            var copper = PadContour(pad.Location, size.X, size.Y, shape, cornerPercent,
+                Coord.Zero, pad.Rotation, out var copperSteps);
 
             bool tented = bottom ? pad.IsTentingBottom : pad.IsTentingTop;
             double[] ox = Array.Empty<double>(), oy = Array.Empty<double>();
+            int openingSteps = 0;
             if (!tented)
             {
                 // From-Rule pads use the resolved design-rule expansion; manual pads use their own value.
                 var expansion = EffectiveSolderMaskExpansion(
                     pad.SolderMaskExpansionMode, pad.SolderMaskExpansion, padRuleExp);
-                (ox, oy) = PadContour(pad.Location, size.X, size.Y, shape, pad.CornerRadiusPercentage,
-                    expansion, pad.Rotation);
+                (ox, oy) = PadContour(pad.Location, size.X, size.Y, shape, cornerPercent,
+                    expansion, pad.Rotation, out openingSteps);
             }
-            features.Add(new MetalFeature(copper.X, copper.Y, ox, oy, !tented));
+            features.Add(new MetalFeature(copper.X, copper.Y, copperSteps, ox, oy, openingSteps));
         }
 
         foreach (var via in collected.Vias)
         {
             if (via.Diameter <= Coord.Zero) continue;
-            int lo = Math.Min(via.StartLayer, via.EndLayer), hi = Math.Max(via.StartLayer, via.EndLayer);
-            if (sideSignalLayer < lo || sideSignalLayer > hi) continue; // doesn't reach this side
-
             var (cx, cy) = _transform.WorldToScreen(via.Location.X, via.Location.Y);
             double r = _transform.ScaleValue(via.Diameter) / 2.0;
             var copper = CircleContour(cx, cy, r);
@@ -467,10 +489,11 @@ public sealed class PcbRealisticRenderer
             {
                 var expansion = EffectiveSolderMaskExpansion(
                     via.SolderMaskExpansionMode, via.SolderMaskExpansion, viaRuleExp);
-                var opening = CircleContour(cx, cy, r + _transform.ScaleValue(expansion));
+                var openingRadius = via.SolderMaskExpansionFromHoleEdge ? _transform.ScaleValue(via.HoleSize) / 2 : r;
+                var opening = CircleContour(cx, cy, openingRadius + _transform.ScaleValue(expansion));
                 ox = opening.X; oy = opening.Y;
             }
-            features.Add(new MetalFeature(copper.X, copper.Y, ox, oy, !tented));
+            features.Add(new MetalFeature(copper.X, copper.Y, CircleSteps / 4, ox, oy, CircleSteps / 4));
         }
 
         return features;
@@ -497,17 +520,19 @@ public sealed class PcbRealisticRenderer
 
     private void DrawTrack(IRenderContext context, PcbTrack track, uint color)
     {
+        if (track.Width <= Coord.Zero) return;
         var (x1, y1) = _transform.WorldToScreen(track.Start.X, track.Start.Y);
         var (x2, y2) = _transform.WorldToScreen(track.End.X, track.End.Y);
-        var width = Math.Max(1, _transform.ScaleValue(track.Width));
+        var width = _transform.ScaleValue(track.Width);
         context.DrawLine(x1, y1, x2, y2, color, width);
     }
 
     private void DrawArc(IRenderContext context, PcbArc arc, uint color)
     {
+        if (arc.Width <= Coord.Zero) return;
         var (cx, cy) = _transform.WorldToScreen(arc.Center.X, arc.Center.Y);
         var r = _transform.ScaleValue(arc.Radius);
-        var strokeWidth = Math.Max(1, _transform.ScaleValue(arc.Width));
+        var strokeWidth = _transform.ScaleValue(arc.Width);
 
         var startAngle = -Finite(arc.StartAngle);
         var sweep = Finite(arc.EndAngle) - Finite(arc.StartAngle);
@@ -593,97 +618,66 @@ public sealed class PcbRealisticRenderer
             return;
         }
 
-        var lines = text.Text.Split(NewlineSeparators, StringSplitOptions.None);
-
         var (x, y) = _transform.WorldToScreen(text.Location.X, text.Location.Y);
-        var height = Math.Max(1, _transform.ScaleValue(text.Height));
-        // Altium's TrueType strings render at an em a bit smaller than the Height cell; stroke text fills the
-        // Height exactly. (Match the inverted-rect box Altium sizes to the text.)
-        bool isTrueType = text.IsTrueType || text.TextKind != PcbTextKind.Stroke;
-        double glyphEm = isTrueType ? height * TtEmScale : height;
         double rotation = Finite(text.Rotation);
 
-        bool inverted = text.UseInvertedRectangle && text.InvertedRectWidth > Coord.Zero && text.InvertedRectHeight > Coord.Zero;
-        bool framed = inverted || (text.IsFrame && text.InvertedRectWidth > Coord.Zero && text.InvertedRectHeight > Coord.Zero);
+        var frame = PcbTextFrame.From(text);
+        bool inverted = frame.Inverted;
 
         context.SaveState();
         context.Translate(x, y);
         if (rotation != 0) context.Rotate(-rotation);
-        if (text.IsMirrored) context.Scale(-1, 1);
+        if (text.IsMirrored || text.MirrorFlag) context.Scale(-1, 1);
 
-        if (framed)
+        if (inverted)
         {
-            // The text box is anchored bottom-left at Location; screen Y is down so it spans y ∈ [-h, 0].
-            // Lines are stacked and justified within the box per InvertedRectJustification.
-            double w = _transform.ScaleValue(text.InvertedRectWidth);
-            double h = _transform.ScaleValue(text.InvertedRectHeight);
-            if (w >= 1 && h >= 1)
-            {
-                if (inverted) context.FillRectangle(0, -h, w, h, color); // ink box; glyphs are knocked out
-                var glyphColor = inverted ? knockoutColor : color;
-                var (ha, va) = MapPcbJustification(text.InvertedRectJustification);
-                // The box is sized by Altium to bound the text, so fill most of it.
-                double margin = Math.Min(w, h) * 0.07;
-                double glyphH = Math.Max(1, Math.Min(height * TtEmScale, (h - 2 * margin) / lines.Length * 0.92));
-                double lineH = glyphH * 1.2;
-                double blockH = lineH * lines.Length;
-                double ax = ha == TextHAlign.Right ? w - margin : ha == TextHAlign.Center ? w / 2.0 : margin;
-                double blockTop = va == TextVAlign.Top ? -h + margin
-                                : va == TextVAlign.Bottom ? -margin - blockH
-                                : -h / 2.0 - blockH / 2.0;
-                for (int i = 0; i < lines.Length; i++)
-                    DrawTextLine(context, lines[i], text, ax, blockTop + lineH * (i + 0.5) + glyphH / 2.0, glyphH, glyphColor, ha);
-            }
+            var scale = _transform.ScaleValue(Coord.FromMils(1));
+            context.FillRectangle(0, -frame.HeightMils * scale, frame.WidthMils * scale, frame.HeightMils * scale, color);
         }
+
+        if (text.TextKind == PcbTextKind.Stroke && !text.IsTrueType && !text.UseTTFonts)
+            AltiumStrokeTextGeometry.Draw(context, text, _transform, inverted ? knockoutColor : color);
+        else if (PaintTrueType is not null)
+            PaintTrueType(text, inverted ? knockoutColor : color);
         else
-        {
-            // Non-framed free strings are positioned by their legacy Location anchor — Altium does not apply
-            // the inverted-rect justification to them (that drives only framed text). The mirror Scale(-1,1)
-            // above already reflects the glyphs about the anchor.
-            var (ha, va) = MapJustification(text.Justification.ToString());
-            double lineH = glyphEm * 1.2;
-            int n = lines.Length;
-            for (int i = 0; i < n; i++)
-            {
-                // i=0 is the top line. Bottom-justified text puts the bottom line's baseline at Location.
-                double baseline = va == TextVAlign.Bottom ? -(n - 1 - i) * lineH
-                                : va == TextVAlign.Top ? glyphEm + i * lineH
-                                : (i - (n - 1) / 2.0) * lineH + glyphEm / 2.0;
-                DrawTextLine(context, lines[i], text, 0, baseline, glyphEm, color, ha);
-            }
-        }
+            DrawTrueTypeText(context, text, frame, inverted ? knockoutColor : color);
         context.RestoreState();
     }
 
-    // Draws one line of text with its baseline at (ax, baseline) in the current (already translated/rotated)
-    // frame, horizontally aligned per ha. Stroke text is drawn as glyph segments; TrueType via the backend.
-    private void DrawTextLine(IRenderContext context, string line, PcbText text, double ax, double baseline,
-        double glyphHeight, uint color, TextHAlign ha)
+    private void DrawTrueTypeText(IRenderContext context, PcbText text, PcbTextFrame frame, uint color)
     {
-        if (string.IsNullOrEmpty(line)) return;
-        if (text.TextKind == PcbTextKind.Stroke && !text.IsTrueType)
+        bool framed = frame.Active;
+        var lines = text.Text.Split(NewlineSeparators, StringSplitOptions.None);
+        var height = _transform.ScaleValue(text.Height);
+        if (height <= 0) return;
+        var (ha, va) = framed ? MapPcbJustification(text.InvertedRectJustification)
+                              : MapJustification(text.Justification.ToString());
+        var options = new TextRenderOptions
         {
-            var segments = AltiumStrokeFont.Layout(line, AltiumStrokeFont.FromStrokeFont(text.StrokeFont), out var advance);
-            if (segments.Count == 0) return;
-            var strokeWidth = Math.Max(1, _transform.ScaleValue(text.StrokeWidth));
-            double width = advance * glyphHeight;
-            double offX = ax + (ha == TextHAlign.Right ? -width : ha == TextHAlign.Center ? -width / 2.0 : 0);
-            // Stroke glyphs are laid out from the baseline (y=0), ascending to -glyphHeight.
-            foreach (var s in segments)
-                context.DrawLine(s.X1 * glyphHeight + offX, -s.Y1 * glyphHeight + baseline,
-                    s.X2 * glyphHeight + offX, -s.Y2 * glyphHeight + baseline, color, strokeWidth);
-        }
-        else
+            FontFamily = text.FontName ?? "Arial",
+            Bold = text.FontBold,
+            Italic = text.FontItalic,
+            HorizontalAlignment = ha,
+            VerticalAlignment = TextVAlign.Baseline,
+        };
+
+        double scale = _transform.ScaleValue(Coord.FromMils(1));
+        double width = framed ? frame.WidthMils * scale : 0;
+        double boxHeight = framed ? frame.HeightMils * scale : 0;
+        double inset = framed ? _transform.ScaleValue(text.InvertedRectTextOffset) : 0;
+        double x = ha == TextHAlign.Right ? width - inset : ha == TextHAlign.Center ? width / 2 : inset;
+        double pitch = lines.Length > 1 ? context.MeasureText("Mg", height, options).Height : 0;
+        double span = (lines.Length - 1) * pitch;
+        double baseline = va switch
         {
-            var options = new TextRenderOptions
-            {
-                FontFamily = text.FontName ?? "Arial",
-                Bold = text.FontBold,
-                Italic = text.FontItalic,
-                HorizontalAlignment = ha,
-                VerticalAlignment = TextVAlign.Baseline,
-            };
-            context.DrawText(line, ax, baseline, glyphHeight, color, options);
+            TextVAlign.Top => -boxHeight + inset + height,
+            TextVAlign.Middle => (height - boxHeight - span) / 2,
+            _ => -inset - span,
+        };
+        foreach (var line in lines)
+        {
+            if (line.Length > 0) context.DrawText(line, x, baseline, height, color, options);
+            baseline += pitch;
         }
     }
 
@@ -757,7 +751,7 @@ public sealed class PcbRealisticRenderer
         if (via.HoleSize <= Coord.Zero) return;
         var (cx, cy) = _transform.WorldToScreen(via.Location.X, via.Location.Y);
         var holeR = _transform.ScaleValue(via.HoleSize) / 2.0;
-        if (holeR > 0.5) context.FillEllipse(cx, cy, holeR, holeR, holeColor);
+        context.FillEllipse(cx, cy, holeR, holeR, holeColor);
     }
 
     // ── Opening-geometry helpers (solder-mask-layer negatives) ──────
@@ -886,31 +880,33 @@ public sealed class PcbRealisticRenderer
     // Builds a pad's outline as screen-space contour points, matching how PcbComponentRenderer draws
     // pad shapes (rotation applied as -rotation about the pad centre; Round = obround/circle).
     private (double[] X, double[] Y) PadContour(CoordPoint center, Coord sizeX, Coord sizeY,
-        PadShape shape, int cornerRadiusPercent, Coord expansion, double rotationDeg)
+        PadShape shape, int cornerRadiusPercent, Coord expansion, double rotationDeg, out int arcSteps)
     {
         var (cx, cy) = _transform.WorldToScreen(center.X, center.Y);
         var exp = _transform.ScaleValue(expansion);
         double rxBase = _transform.ScaleValue(sizeX) / 2.0;
         double ryBase = _transform.ScaleValue(sizeY) / 2.0;
-        double rx = Math.Max(0.5, rxBase + exp);
-        double ry = Math.Max(0.5, ryBase + exp);
+        double rx = rxBase + exp;
+        double ry = ryBase + exp;
+        arcSteps = 0;
+        if (rx <= 0 || ry <= 0) return ([], []);
 
         var local = shape switch
         {
             PadShape.Rectangular => RectLocal(rx, ry),
             PadShape.Octagonal => OctagonLocal(rx, ry),
             // Corner radius is derived from the UNEXPANDED pad, then offset by the expansion, so the
-            // opening is a true uniform outward offset of the copper (they only coincide at 50% otherwise).
+            // opening follows the copper at the specified clearance.
             PadShape.RoundedRectangle => RoundedRectLocal(rx, ry,
-                Math.Min(rxBase, ryBase) * 2.0 * cornerRadiusPercent / 100.0 + exp),
-            _ => RoundedRectLocal(rx, ry, Math.Min(rx, ry)), // Round → obround/circle (already a true offset)
+                PcbPad.CornerRadius(Math.Min(rxBase, ryBase), cornerRadiusPercent) + exp, out arcSteps),
+            _ => RoundedRectLocal(rx, ry, Math.Min(rx, ry), out arcSteps), // Round → obround/circle
         };
         return Place(local, cx, cy, rotationDeg);
     }
 
     private (double[] X, double[] Y) CircleContour(double cx, double cy, double r)
     {
-        if (r < 0.5) r = 0.5;
+        if (r <= 0) return ([], []);
         var xs = new double[CircleSteps];
         var ys = new double[CircleSteps];
         for (int i = 0; i < CircleSteps; i++)
@@ -936,10 +932,11 @@ public sealed class PcbRealisticRenderer
         };
     }
 
-    private static List<(double X, double Y)> RoundedRectLocal(double rx, double ry, double cornerR)
+    private static List<(double X, double Y)> RoundedRectLocal(double rx, double ry, double cornerR, out int arcSteps)
     {
         cornerR = Math.Max(0, Math.Min(cornerR, Math.Min(rx, ry)));
-        if (cornerR <= 0.01) return RectLocal(rx, ry);
+        arcSteps = cornerR > 0 ? ArcSteps : 0;
+        if (cornerR <= 0) return RectLocal(rx, ry);
 
         var pts = new List<(double X, double Y)>(4 * (ArcSteps + 1));
         // Four corner centres, swept 90° each, going continuously from -90° through 270°.

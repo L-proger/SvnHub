@@ -18,10 +18,14 @@ public sealed class SvgRenderContext : IRenderContext
     private XElement _currentGroup;
     private readonly Stack<XElement> _groupStack = new();
     private int _clipId;
+    private readonly Dictionary<string, string> _pathIds = new(StringComparer.Ordinal);
     private uint? _monochrome;
 
     /// <summary>Optional SVG paint expressions keyed by 24-bit RGB. Alpha is emitted separately as opacity.</summary>
     public IReadOnlyDictionary<uint, string>? PaintByRgb { get; init; }
+
+    /// <summary>Retain circular sampling information for consumers that extrude the contours.</summary>
+    public bool IncludeContourNormals { get; init; }
 
     /// <summary>
     /// Initializes a new SVG render context with the specified canvas dimensions.
@@ -40,6 +44,32 @@ public sealed class SvgRenderContext : IRenderContext
     }
 
     private static string Fmt(double v) => v.ToString("G", CultureInfo.InvariantCulture);
+
+    /// <summary>Embeds the typefaces actually used by text in this drawing.</summary>
+    public void EmbedFonts(Func<string, bool, bool, byte[]?> readFont)
+    {
+        var faces = _root.Descendants("text").GroupBy(text => (
+            Family: (string?)text.Attribute("font-family") ?? "",
+            Bold: (string?)text.Attribute("font-weight") == "bold",
+            Italic: (string?)text.Attribute("font-style") == "italic"));
+        var css = new StringBuilder();
+        var index = 0;
+        foreach (var face in faces)
+        {
+            var (family, bold, italic) = face.Key;
+            var font = readFont(family, bold, italic);
+            if (font is not { Length: > 0 }) continue;
+            // Keep document-supplied names out of CSS. Text can still fall back to its original family.
+            var alias = $"embedded-pcb-{++index}";
+            css.Append("@font-face{font-family:").Append(alias)
+                .Append(";font-weight:").Append(bold ? "bold" : "normal")
+                .Append(";font-style:").Append(italic ? "italic" : "normal")
+                .Append(";src:url(data:font/sfnt;base64,").Append(Convert.ToBase64String(font)).AppendLine(")}");
+            foreach (var text in face)
+                text.SetAttributeValue("font-family", alias + ", " + family);
+        }
+        if (css.Length > 0) _root.AddFirst(new XElement("style", css.ToString()));
+    }
 
     /// <summary>Adds a named SVG view in the document's coordinate system.</summary>
     public void AddView(string id, double x, double y, double width, double height)
@@ -95,6 +125,54 @@ public sealed class SvgRenderContext : IRenderContext
     }
 
     private void Append(XElement el) => _currentGroup.Add(el);
+
+    /// <summary>Punches through the entire composed image, including its background.</summary>
+    public void ApplyDrills(string through, string recess, double x, double y, double sx, double sy, uint color)
+    {
+        var transform = $"translate({Fmt(x)} {Fmt(y)}) scale({Fmt(sx)} {Fmt(sy)})";
+        if (recess.Length > 0)
+        {
+            var path = new XElement("path", new XAttribute("id", "drills"), new XAttribute("d", recess),
+                new XAttribute("transform", transform), new XAttribute("fill", ToSvgColor(color)));
+            AddOpacity(path, color);
+            _root.Add(path);
+        }
+        if (through.Length == 0) return;
+        var defs = _root.Element("defs") ?? new XElement("defs");
+        if (defs.Parent is null) _root.AddFirst(defs);
+        defs.Add(new XElement("mask", new XAttribute("id", "drill-apertures"),
+            new XAttribute("maskUnits", "userSpaceOnUse"), new XAttribute("x", 0), new XAttribute("y", 0),
+            new XAttribute("width", Fmt(_width)), new XAttribute("height", Fmt(_height)),
+            new XElement("rect", new XAttribute("width", Fmt(_width)), new XAttribute("height", Fmt(_height)),
+                new XAttribute("fill", "white")),
+            new XElement("path", new XAttribute("d", through), new XAttribute("transform", transform), new XAttribute("fill", "black"))));
+        var group = new XElement("g", new XAttribute("mask", "url(#drill-apertures)"));
+        foreach (var layer in _root.Elements().Where(e => e != defs && e.Name != "style" && e.Name != "view").ToList())
+        {
+            layer.Remove();
+            group.Add(layer);
+        }
+        _root.Add(group);
+    }
+
+    /// <summary>Defines a shape once per SVG and places each instance in the current paint and transform.</summary>
+    public void FillReusablePath(string path, double x, double y, double scale, uint color)
+    {
+        if (!_pathIds.TryGetValue(path, out var id))
+        {
+            id = $"glyph{_pathIds.Count + 1}";
+            _pathIds.Add(path, id);
+            var defs = _root.Element("defs") ?? new XElement("defs");
+            if (defs.Parent is null) _root.AddFirst(defs);
+            defs.Add(new XElement("path", new XAttribute("id", id), new XAttribute("d", path),
+                new XAttribute("fill-rule", "evenodd")));
+        }
+        var use = new XElement("use", new XAttribute("href", "#" + id),
+            new XAttribute("transform", $"translate({Fmt(x)} {Fmt(y)}) scale({Fmt(scale)})"),
+            new XAttribute("fill", ToSvgColor(color)));
+        AddOpacity(use, color);
+        Append(use);
+    }
 
     /// <inheritdoc />
     public void Clear(uint argbColor)
@@ -273,11 +351,19 @@ public sealed class SvgRenderContext : IRenderContext
 
     /// <inheritdoc />
     public void FillPolygon(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color)
+        => FillPolygon(xPoints, yPoints, color, 0);
+
+    public void FillRoundedContour(double[] x, double[] y, uint color, int segmentsPerQuarter)
+        => FillPolygon(x, y, color, segmentsPerQuarter);
+
+    private void FillPolygon(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color, int segmentsPerQuarter)
     {
         var points = BuildPointsString(xPoints, yPoints);
         var el = new XElement("polygon",
             new XAttribute("points", points),
             new XAttribute("fill", ToSvgColor(color)));
+        if (IncludeContourNormals && segmentsPerQuarter > 0)
+            el.SetAttributeValue("data-arc-steps", segmentsPerQuarter);
         AddOpacity(el, color);
         Append(el);
     }
@@ -564,6 +650,9 @@ public sealed class SvgRenderContext : IRenderContext
 
     /// <inheritdoc />
     public void SetClipPath(IReadOnlyList<(double[] X, double[] Y)> contours)
+        => SetClipPath(contours, Array.Empty<int>());
+
+    public void SetClipPath(IReadOnlyList<(double[] X, double[] Y)> contours, IReadOnlyList<int> segmentsPerQuarter)
     {
         if (contours == null || contours.Count == 0) return;
 
@@ -586,6 +675,8 @@ public sealed class SvgRenderContext : IRenderContext
         var clipPath = new XElement("clipPath",
             new XAttribute("id", clipId),
             new XElement("path", new XAttribute("d", sb.ToString())));
+        if (IncludeContourNormals && segmentsPerQuarter.Count > 0)
+            clipPath.Element("path")!.SetAttributeValue("data-arc-steps", string.Join(" ", segmentsPerQuarter));
         defs.Add(clipPath);
 
         // Apply to the current group/state; pair with SaveState/RestoreState to scope it.

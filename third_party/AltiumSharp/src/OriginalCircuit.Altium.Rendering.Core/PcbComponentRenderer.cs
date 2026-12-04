@@ -317,7 +317,7 @@ public sealed class PcbComponentRenderer
         var expansion = _transform.ScaleValue(pad.SolderMaskExpansion);
 
         // Bottom solder mask
-        DrawPadShape(context, pad.ShapeBottom, pad.SizeBottom, pad.CornerRadiusPercentage,
+        DrawPadShape(context, pad.ShapeBottom, pad.SizeBottom, pad.GetCornerRadiusPercentage(32),
             LayerColors.GetColor(38), expansion); // 38 = BottomSolder
 
         // Top solder mask
@@ -325,7 +325,7 @@ public sealed class PcbComponentRenderer
             LayerColors.GetColor(37), expansion); // 37 = TopSolder
 
         // Bottom copper
-        DrawPadShape(context, pad.ShapeBottom, pad.SizeBottom, pad.CornerRadiusPercentage,
+        DrawPadShape(context, pad.ShapeBottom, pad.SizeBottom, pad.GetCornerRadiusPercentage(32),
             LayerColors.GetColor(pad.Layer), 0);
 
         // Top copper
@@ -384,10 +384,10 @@ public sealed class PcbComponentRenderer
     private void DrawPadShape(IRenderContext context, PadShape shape, CoordPoint size,
         int cornerRadiusPercent, uint color, double expansion)
     {
-        var rx = _transform.ScaleValue(size.X) / 2.0 + expansion;
-        var ry = _transform.ScaleValue(size.Y) / 2.0 + expansion;
-        if (rx < 0.5) rx = 0.5;
-        if (ry < 0.5) ry = 0.5;
+        var halfWidth = _transform.ScaleValue(size.X) / 2.0;
+        var halfHeight = _transform.ScaleValue(size.Y) / 2.0;
+        var rx = Math.Max(0.5, halfWidth + expansion);
+        var ry = Math.Max(0.5, halfHeight + expansion);
 
         switch (shape)
         {
@@ -402,8 +402,7 @@ public sealed class PcbComponentRenderer
                 RenderOctagon(context, 0, 0, rx, ry, color);
                 break;
             case PadShape.RoundedRectangle:
-                var minDim = Math.Min(rx, ry) * 2;
-                var cornerR = minDim * cornerRadiusPercent / 100.0;
+                var cornerR = Math.Clamp(PcbPad.CornerRadius(Math.Min(halfWidth, halfHeight), cornerRadiusPercent) + expansion, 0, Math.Min(rx, ry));
                 context.FillRoundedRectangle(-rx, -ry, rx * 2, ry * 2, cornerR, color);
                 break;
             default:
@@ -560,25 +559,14 @@ public sealed class PcbComponentRenderer
 
         // Stroke (vector) font — Altium's default. Render the real glyph strokes, not a system font.
         // Honor an explicit TrueType request even when TextKind wasn't set (e.g. builder-created text).
-        if (text.TextKind == PcbTextKind.Stroke && !text.IsTrueType)
+        if (text.TextKind == PcbTextKind.Stroke && !text.IsTrueType && !text.UseTTFonts)
         {
-            var segments = AltiumStrokeFont.Layout(
-                text.Text, AltiumStrokeFont.FromStrokeFont(text.StrokeFont), out _);
-            if (segments.Count == 0) return;
-
-            var strokeWidth = _transform.ScaleValue(text.StrokeWidth);
-            if (strokeWidth < 1) strokeWidth = 1;
-
-            // Non-frame Altium text always anchors bottom-left at (X,Y) regardless of justification.
             context.SaveState();
             context.Translate(x, y);
             if (text.Rotation != 0) context.Rotate(-text.Rotation);
             if (text.IsMirrored) context.Scale(-1, 1);
 
-            // Glyph space is Y-up; screen Y is down, so negate Y.
-            foreach (var s in segments)
-                context.DrawLine(s.X1 * height, -s.Y1 * height, s.X2 * height, -s.Y2 * height, color, strokeWidth);
-
+            AltiumStrokeTextGeometry.Draw(context, text, _transform, color);
             context.RestoreState();
             return;
         }
@@ -641,6 +629,13 @@ public sealed class PcbComponentRenderer
 
         // Local frame is glyph-space Y-up; screen Y is down, so the rectangle spans y ∈ [-h, 0].
         context.FillRectangle(0, -h, w, h, rectColor);
+
+        if (text.TextKind == PcbTextKind.Stroke && !text.IsTrueType && !text.UseTTFonts)
+        {
+            AltiumStrokeTextGeometry.Draw(context, text, _transform, KnockoutColor(text.Layer));
+            context.RestoreState();
+            return;
+        }
 
         var options = new TextRenderOptions
         {

@@ -22,8 +22,8 @@
         {
             <div class="d-flex gap-2 flex-wrap">
                 <div class="btn-group btn-group-sm" role="group" aria-label="Board view">
-                    <button type="button" class="btn btn-outline-secondary" data-altium-mode="2d" aria-pressed="false">2D</button>
-                    <button type="button" class="btn btn-outline-secondary active" data-altium-mode="3d" aria-pressed="true">3D</button>
+                    <button type="button" class="btn btn-outline-secondary active" data-altium-mode="2d" aria-pressed="true">2D</button>
+                    <button type="button" class="btn btn-outline-secondary" data-altium-mode="3d" aria-pressed="false">3D</button>
                 </div>
                 <div class="btn-group btn-group-sm" role="group" aria-label="Board side">
                     <button type="button"
@@ -38,7 +38,11 @@
                             data-altium-url="@altiumBottomUrl">Bottom</button>
                 </div>
                 <label class="small align-self-center text-nowrap" hidden>
-                    <input type="checkbox" class="form-check-input me-1" data-altium-components checked />
+                    <input type="checkbox" class="form-check-input me-1" data-altium-geometry disabled />
+                    Mesh surface
+                </label>
+                <label class="small align-self-center text-nowrap" title="Show or hide components (Shift+Z)" hidden>
+                    <input type="checkbox" class="form-check-input me-1" data-altium-components aria-keyshortcuts="Shift+Z" checked />
                     Show components
                 </label>
             </div>
@@ -55,12 +59,21 @@
             data-altium-frame="@(Model.IsAltiumPcbDocument ? "board" : "schematic")"
             title="@System.IO.Path.GetFileName(Model.AltiumDocumentPath)"
             sandbox="allow-same-origin"
-            hidden="@Model.IsAltiumPcbDocument"
             src="@(Model.IsAltiumPcbDocument ? null : altiumTopUrl)">
     </iframe>
     @if (Model.IsAltiumPcbDocument)
     {
-        <div class="altium-preview-3d" data-altium-stage data-altium-url="@altium3dUrl"></div>
+        <div class="altium-preview-3d" data-altium-stage data-altium-url="@altium3dUrl" hidden>
+            <details class="altium-scene-stats" data-scene-stats open hidden>
+                <summary>Scene stats <span data-stat="fps" title="Scene frames per second during interaction or animation">Idle</span></summary>
+                <dl>
+                    <dt title="Vertices in visible meshes, counting each component instance">Vertices</dt><dd data-stat="vertices">—</dd>
+                    <dt title="Triangles in visible meshes, counting each component instance">Triangles</dt><dd data-stat="triangles">—</dd>
+                    <dt class="altium-stats-memory" title="Estimated texture storage, including mipmaps and render textures">Texture VRAM</dt><dd class="altium-stats-memory" data-stat="textures">—</dd>
+                    <dt title="Estimated vertex and index buffer storage, including hidden meshes">Geometry VRAM</dt><dd data-stat="geometry">—</dd>
+                </dl>
+            </details>
+        </div>
         <div class="small text-muted mt-1" role="status" data-altium-status hidden></div>
     }
     @if (!Model.LinkedView)

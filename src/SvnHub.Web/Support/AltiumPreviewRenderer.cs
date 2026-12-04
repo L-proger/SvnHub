@@ -31,7 +31,6 @@ public sealed class AltiumPreviewRenderer
         await using var input = new MemoryStream(bytes, writable: false);
         await using var output = new MemoryStream();
 
-        var renderer = new SvgRenderer { SchematicFontEmScale = _fontEmbedder.GetSchematicEmScale };
         var options = new RenderOptions
         {
             Width = DefaultWidth,
@@ -47,22 +46,35 @@ public sealed class AltiumPreviewRenderer
                 schematic.FileName = Path.GetFileName(schematic.FilePath);
                 schematic.ProjectFileName = Path.GetFileName(project?.FilePath);
                 schematic.ProjectNetColors = project?.ReadNetColors();
-                await renderer.RenderAsync(schematic, output, options, cancellationToken);
+                var schematicRenderer = new SvgRenderer { SchematicFontEmScale = _fontEmbedder.GetSchematicEmScale };
+                await schematicRenderer.RenderAsync(schematic, output, options, cancellationToken);
                 break;
 
             case AltiumPreviewKind.PcbDocument:
+            {
                 var board = new PcbDocReader(new OriginalCircuit.Altium.AltiumReaderOptions
                     { ReadEmbeddedPayloads = false }).Read(input, cancellationToken);
-                var style = PcbRealisticStyle.GreenEnig.For(ToPcbViewSide(side));
-                await renderer.RenderRealisticAsync(board, output, options, style, cancellationToken);
-                break;
+                var style = new AltiumBoardColors(board).ForSide(ToPcbViewSide(side));
+                using var trueType = new AltiumPcbTrueTypeLayout(board);
+                var drills = new AltiumBoardDrills(board, mesh: false, cancellationToken);
+                var boardRenderer = new SvgRenderer { PcbTextLayout = trueType.Layout, Drills = drills.Artwork(style.ViewSide) };
+                await boardRenderer.RenderRealisticAsync(board, output, options, style, cancellationToken);
+                // All PCB lettering is already vector geometry. Only schematics need a font embedding pass.
+                return ReadSvg(output);
+            }
 
             default:
                 throw new InvalidOperationException("This file type is not supported by the Altium preview renderer.");
         }
 
-        var svg = Encoding.UTF8.GetString(output.ToArray());
-        return _fontEmbedder.EmbedUsedFonts(svg);
+        return _fontEmbedder.EmbedUsedFonts(ReadSvg(output));
+    }
+
+    private static string ReadSvg(MemoryStream output)
+    {
+        var bytes = output.GetBuffer().AsSpan(0, (int)output.Length);
+        if (bytes.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
+        return Encoding.UTF8.GetString(bytes);
     }
 
     private static PcbViewSide ToPcbViewSide(AltiumPreviewSide side) =>

@@ -1,5 +1,6 @@
 using OriginalCircuit.Altium.Models.Pcb;
 using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
 using OriginalCircuit.Eda.Models;
 using OriginalCircuit.Eda.Models.Pcb;
 using OriginalCircuit.Eda.Models.Sch;
@@ -8,6 +9,12 @@ using OriginalCircuit.Eda.Rendering;
 using OriginalCircuit.Eda.Rendering.Svg;
 
 namespace OriginalCircuit.Altium.Rendering.Svg;
+
+/// <summary>A glyph in local, Y-down PCB text coordinates. Translation and path scale are in mils.</summary>
+public readonly record struct PositionedPcbGlyph(string PathData, double X, double Y, double Scale);
+
+/// <summary>Finished drill apertures in millimetres relative to Origin, with Y down.</summary>
+public sealed record PcbDrillArtwork(CoordPoint Origin, string Through, string Recess);
 
 /// <summary>
 /// Renders components and whole documents to SVG vector graphics.
@@ -21,8 +28,16 @@ public sealed class SvgRenderer : IRenderer
     /// <summary>Resolves schematic font metrics from the host's available typefaces.</summary>
     public Func<SchFontInfo, double>? SchematicFontEmScale { get; init; }
 
+    /// <summary>Resolves TrueType outlines and placement using the source PCB's font data.</summary>
+    public Func<PcbText, string, IReadOnlyList<PositionedPcbGlyph>>? PcbTextLayout { get; init; }
+    /// <summary>Optional mask-aware drill artwork for the rendered side.</summary>
+    public PcbDrillArtwork? Drills { get; init; }
+
     /// <inheritdoc cref="SvgRenderContext.PaintByRgb"/>
     public IReadOnlyDictionary<uint, string>? PaintByRgb { get; init; }
+
+    /// <inheritdoc cref="SvgRenderContext.IncludeContourNormals"/>
+    public bool IncludeContourNormals { get; init; }
 
     /// <inheritdoc />
     public async ValueTask RenderAsync(
@@ -104,12 +119,32 @@ public sealed class SvgRenderer : IRenderer
             bounds, options.Width, options.Height, s.CropToBoardBounds && options.AutoZoom);
 
         var bgArgb = ColorHelper.EdaColorToArgb(options.BackgroundColor);
-        var ctx = new SvgRenderContext(outW, outH) { PaintByRgb = PaintByRgb };
+        var ctx = new SvgRenderContext(outW, outH) { PaintByRgb = PaintByRgb, IncludeContourNormals = IncludeContourNormals };
         ctx.Clear(bgArgb);
         var transform = new CoordTransform { ScreenWidth = outW, ScreenHeight = outH, Scale = options.Scale };
         if (options.AutoZoom)
             transform.AutoZoom(bounds, margin);
-        new PcbRealisticRenderer(transform, s, bgArgb).Render(document, ctx);
+        var pixelsPerMil = transform.ScaleValue(Coord.FromMils(1));
+        new PcbRealisticRenderer(transform, s, bgArgb)
+        {
+            ExternalDrills = Drills is not null,
+            PaintTrueType = PcbTextLayout is null ? null : (text, color) =>
+            {
+                foreach (var glyph in PcbTextLayout(text, text.Text))
+                    ctx.FillReusablePath(glyph.PathData, glyph.X * pixelsPerMil, glyph.Y * pixelsPerMil,
+                        glyph.Scale * pixelsPerMil, color);
+            }
+        }.Render(document, ctx);
+        if (s.ShowDrillHoles && Drills is { } drills)
+        {
+            var (x, y) = transform.WorldToScreen(drills.Origin.X, drills.Origin.Y);
+            var scale = transform.Scale * Coord.UnitsPerMm;
+            bool bottom = s.ViewSide == PcbViewSide.Bottom;
+            ctx.ApplyDrills(drills.Through, drills.Recess, bottom ? outW - x : x, y,
+                bottom ? -scale : scale, scale, ColorHelper.EdaColorToArgb(s.HoleColor));
+        }
+        if (PcbTextLayout is null && document.AdditionalStreams?.ContainsKey("EmbeddedFonts6/Data") == true)
+            ctx.EmbedFonts(new PcbEmbeddedFonts(document).Read);
 
         using var buffer = new MemoryStream();
         ctx.WriteTo(buffer);

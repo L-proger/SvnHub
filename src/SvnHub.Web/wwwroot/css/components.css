@@ -421,6 +421,28 @@
   cursor: grabbing;
 }
 
+.altium-preview-3d { position: relative; }
+
+.altium-scene-stats {
+  position: absolute;
+  inset: auto auto .65rem .65rem;
+  padding: .3rem .6rem;
+  border: 1px solid #ffffff38;
+  border-radius: .4rem;
+  background: rgb(19 26 32 / 90%);
+  color: #edf2f5;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 5px #0003;
+}
+
+.altium-scene-stats summary { cursor: pointer; font-weight: 600; }
+.altium-scene-stats summary span { margin-inline-start: .8rem; color: #a7dec7; float: right; }
+.altium-scene-stats dl { display: grid; grid-template-columns: auto auto; gap: .1rem 1.1rem; margin: .35rem 0 .1rem; }
+.altium-scene-stats dt { color: #b8c4ce; font-weight: 400; }
+.altium-scene-stats dd { margin: 0; text-align: end; }
+.altium-stats-memory { margin-top: .2rem; border-top: 1px solid #ffffff28; padding-top: .25rem; }
+
 .altium-preview-3d canvas {
   width: 100%;
   height: 100%;

@@ -136,11 +136,10 @@ internal sealed class PcbCopperSurface
             if (p.InternalLayerShapes[i] != 0) shape = (PadShape)p.InternalLayerShapes[i];
         }
         dimensions = FormattableString.Invariant($"{size.X.ToMm():0.####} × {size.Y.ToMm():0.####}");
-        int percent = p.CornerRadiusPercentage;
+        int percent = p.GetCornerRadiusPercentage(layer);
         if (p.HasRoundedRectByte != 0 && p.PerLayerShapes[stackLayer - 1] != 0)
         {
             shape = (PadShape)p.PerLayerShapes[stackLayer - 1];
-            percent = p.PerLayerCornerRadii[stackLayer - 1];
         }
         var (sin, cos) = Math.SinCos(p.Rotation * Math.PI / 180);
         var dx = Coord.FromRaw(p.OffsetXFromHoleCenter[index]).ToMm();
@@ -162,7 +161,7 @@ internal sealed class PcbCopperSurface
                 $"L{P(w - a, h)}L{P(-w + a, h)}L{P(-w, h - b)}L{P(-w, -h + b)}Z";
         }
         var r = Math.Min(w, h);
-        if (shape == PadShape.RoundedRectangle) r = Math.Min(r, 2 * r * Math.Clamp(percent, 0, 100) / 100);
+        if (shape == PadShape.RoundedRectangle) r = PcbPad.CornerRadius(r, percent);
         if (shape == PadShape.Rectangular || r <= 0) return $"M{P(-w, -h)}L{P(w, -h)}L{P(w, h)}L{P(-w, h)}Z";
         var arc = FormattableString.Invariant($"A{r:0.######},{r:0.######} 0 0 0 ");
         return $"M{P(-w + r, -h)}L{P(w - r, -h)}{arc}{P(w, -h + r)}L{P(w, h - r)}{arc}{P(w - r, h)}" +

@@ -104,6 +104,11 @@ public interface IRenderContext
     /// <param name="color">Fill color as packed ARGB.</param>
     void FillPolygon(ReadOnlySpan<double> xPoints, ReadOnlySpan<double> yPoints, uint color);
 
+    /// <summary>Sampled circular quarters, optionally connected by straight sides.
+    /// A circle has 4*n points, a rounded rectangle has 4*(n+1), including both ends of each quarter.</summary>
+    void FillRoundedContour(double[] x, double[] y, uint color, int segmentsPerQuarter)
+        => FillPolygon(x, y, color);
+
     /// <summary>
     /// Fills one or more closed contours as a single path using the even-odd fill rule, so inner
     /// contours (holes) are subtracted from the outer one. Used for regions/pours with cutouts.
@@ -212,6 +217,10 @@ public interface IRenderContext
     /// </summary>
     /// <param name="contours">Closed contours as (X, Y) coordinate arrays; each needs at least three points.</param>
     void SetClipPath(IReadOnlyList<(double[] X, double[] Y)> contours);
+
+    /// <summary>Optional circular quarter sampling for the leading clip contours, zero for polygonal ones.</summary>
+    void SetClipPath(IReadOnlyList<(double[] X, double[] Y)> contours, IReadOnlyList<int> segmentsPerQuarter)
+        => SetClipPath(contours);
 
     /// <summary>Resets the clipping region to the full canvas.</summary>
     void ResetClip();

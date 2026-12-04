@@ -1,4 +1,5 @@
 using OriginalCircuit.Altium.Models.Pcb;
+using Segment = OriginalCircuit.Altium.Rendering.AltiumStrokeTextGeometry.Segment;
 
 namespace OriginalCircuit.Altium.Rendering;
 
@@ -24,12 +25,9 @@ internal static class AltiumStrokeFont
     // Width used for characters absent from the per-character width table.
     private const float DefaultStrokeWidthNorm = 0.6665f;
     // Native PCB stroke multiline text steps ~1.68x the glyph height between baselines.
-    private const float MultilineSpacingFactor = 1.68f;
+    internal const float MultilineSpacingFactor = 1.68f;
     // Sans-serif derives its advance from width + a fixed spacing rather than the advance table.
     private const float SansSerifCharSpacing = 0.2060f;
-
-    /// <summary>A single stroke segment in normalized units (height = 1.0, baseline y=0, +y up).</summary>
-    internal readonly record struct Segment(float X1, float Y1, float X2, float Y2);
 
     /// <summary>Maps a <see cref="PcbStrokeFont"/> to the corresponding stroke style.</summary>
     internal static Style FromStrokeFont(PcbStrokeFont font) => font switch

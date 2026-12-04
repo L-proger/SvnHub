@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { triangulateBoardSide } from '../src/SvnHub.Web/wwwroot/js/altium-board-triangulation.js';
+import { maskDrop, maskDropSlope, maskEdgeWeight } from '../src/SvnHub.Web/wwwroot/js/altium-mask-relief.js';
+import { filmOpticalDensity } from '../src/SvnHub.Web/wwwroot/js/altium-board-coating.js';
+import { Color } from '../src/SvnHub.Web/wwwroot/lib/three/three.module.min.js';
+
+const require = createRequire(import.meta.url);
+async function load(path) {
+    const base = '../src/SvnHub.Web/wwwroot/lib/' + path;
+    return require(base + '.js')({ wasmBinary: await readFile(new URL(base + '.wasm', import.meta.url)) });
+}
+const [paths, polygons] = await Promise.all([load('pathkit/pathkit'), load('clipper2/clipper2z')]);
+
+test('mask shoulder normals follow the height through the outer roll-off', () => {
+    for (const copper of [0.009, 0.01800098, 0.07]) {
+        const mask = 0.01016, weight = maskEdgeWeight(copper, mask);
+        assert.ok(Math.abs(copper * maskDrop(0.5, weight) - Math.min(mask, copper) / 2) < 1e-12);
+        for (let i = 1; i < 100; i++) {
+            const t = i / 100, step = 1e-5;
+            const measured = (maskDrop(t + step, weight) - maskDrop(t - step, weight)) / (2 * step);
+            assert.ok(measured >= 0 && Math.abs(maskDropSlope(t, weight) - measured) < 1e-6);
+        }
+    }
+});
+
+test('a continuous coloured mask filters a metal reflection on both traversals', () => {
+    // PewCB solder mask and exposed finish, converted from sRGB to linear light.
+    const tint = new Color(0x2b8d3b), finish = new Color(0xe0b532);
+    const { x, y, z, w } = filmOpticalDensity(tint, 0.69);
+    const roundTrip = [x, y, z].map(channel => Math.exp(-2 * (channel + w)));
+    const reflected = finish.toArray().map((c, i) => c * roundTrip[i]);
+    assert.ok(reflected[1] > 2 * reflected[0] && reflected[1] > reflected[2]);
+    // Doubling pigment concentration squares each channel's transmission
+    // after factoring out the achromatic loss.
+    const half = filmOpticalDensity(tint, 0.345);
+    for (const [i, channel] of half.toArray().slice(0, 3).entries())
+        assert.ok(Math.abs(Math.exp(-4 * channel) - roundTrip[i] / Math.exp(-2 * w)) < 1e-12);
+});
+
+test('a drilled copper rim carries the barrel normals through clipping', () => {
+    const ring = [], normals = new Float32Array(64);
+    for (let i = 0; i < 32; i++) {
+        const angle = i * Math.PI / 16, x = Math.cos(angle), y = Math.sin(angle);
+        ring.push([x, y]);
+        normals.set([-x, -y], i * 2);
+    }
+    const board = [{ path: 'M-3 -3H3V3H-3Z' }];
+    // This pad terminates partway across the drill, introducing two new rim vertices.
+    const edgeX = 0.3;
+    const copper = [{ path: 'M-2 -2H0.3V2H-2Z' }];
+    const meshes = triangulateBoardSide(paths, polygons, {
+        bores: [{ ring, normals }],
+        layer: { board, copper, mask: board, openings: [], silk: [], cutouts: [], copperMm: 0.035, maskMm: 0.01 }
+    });
+    const { positions, normals: result } = meshes.find(m => m.name === 'copper');
+    let rim = 0, straight = 0, clipped = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+        if (result[i + 2] !== 0) continue;
+        const x = positions[i], y = positions[i + 1], r = Math.hypot(x, y);
+        if (r > 1.001) continue;
+        const nx = result[i], ny = result[i + 1];
+        if (Math.abs(x - edgeX) < 0.00002 && nx === 1 && ny === 0) { straight++; continue; }
+        assert.ok(Math.hypot(nx + x / r, ny + y / r) < 0.00003);
+        rim++;
+        if (Math.abs(x - edgeX) < 0.00002) clipped++;
+    }
+    assert.ok(rim >= 32 && clipped >= 2 && straight >= 2);
+});
+
+test('rounded copper and mask walls use arc normals without changing the mesh', () => {
+    const outline = [{ path: 'M-6 -6H6V6H-6Z' }];
+    const steps = 8, radius = 0.4;
+    const points = [];
+    for (const [k, [cx, cy]] of [[1, -1], [1, 1], [-1, 1], [-1, -1]].entries()) {
+        for (let j = 0; j <= steps; j++) {
+            const angle = (k - 1 + j / steps) * Math.PI / 2;
+            points.push([cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)]);
+        }
+    }
+    const path = 'M' + points.map(p => p.join(' ')).join('L') + 'Z';
+    function build(arcSteps) {
+        return triangulateBoardSide(paths, polygons, { bores: [], layer: {
+            board: outline, mask: outline, silk: [], cutouts: [], maskMm: 0.01, copperMm: 0.035,
+            copper: [{ path, arcSteps }],
+            openings: [{ path, arcSteps, transform: [1, 0, 3, 0, 1, 0, 0, 0, 1] }]
+        } });
+    }
+    const faceted = build(), smooth = build([steps]);
+    for (const name of ['mask', 'copper']) {
+        const original = faceted.find(m => m.name === name), actual = smooth.find(m => m.name === name);
+        assert.deepEqual(actual.positions, original.positions);
+        assert.deepEqual(actual.indices, original.indices);
+        if (name === 'mask') assert.equal(actual.shoulder.length, actual.positions.length);
+        let checked = 0, shoulder = 0;
+        for (let i = 0; i < actual.positions.length; i += 3) {
+            const [x, y] = actual.positions.subarray(i, i + 2);
+            const [nx, ny, nz] = actual.normals.subarray(i, i + 3);
+            if (nz !== 0) {
+                assert.ok(Math.abs(nz - original.normals[i + 2]) < 1e-5);
+                // Near a flat rim the Float32 z component can round to 1
+                // while a small, representable lateral slope remains.
+                assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-7);
+                const t = actual.shoulder?.[i + 2] / 32767;
+                if (Math.abs(t - 0.75) < 0.01 && x > 1 && y > 1 && x < 2) {
+                    const angleError = Math.abs(nx * (y - 1) - ny * (x - 1));
+                    assert.ok(angleError < 0.003 && nx * (x - 1) + ny * (y - 1) > 0);
+                    const [dx, dy] = actual.shoulder.subarray(i, i + 2);
+                    assert.ok(Math.hypot(dx / 32767 - nx / Math.hypot(nx, ny),
+                                         dy / 32767 - ny / Math.hypot(nx, ny)) < 0.0001);
+                    shoulder++;
+                }
+                continue;
+            }
+            if (name === 'mask') assert.equal(actual.shoulder[i + 2], -32767);
+            const dx = x - (name === 'mask' ? 4 : 1), dy = y - 1;
+            if (dx <= 0 || dy <= 0 || Math.abs(Math.hypot(dx, dy) - radius) > 0.00002) continue;
+            const sign = name === 'mask' ? -1 : 1;
+            assert.ok(Math.hypot(nx - sign * dx / radius, ny - sign * dy / radius) < 0.0001);
+            checked++;
+        }
+        assert.ok(checked >= steps, name);
+        if (name === 'mask') assert.ok(shoulder > 0);
+    }
+});
+
+test('sampled copper tapers and round stroke caps retain tangents and sharp corners', () => {
+    const board = [{ path: 'M-5 -5H5V5H-5Z' }];
+    // Uniform samples of y = x², followed by two sharp square edges.
+    const taper = 'M0 0L0.25 0.0625L0.5 0.25L0.75 0.5625L1 1V2H0Z';
+    const copper = [{ path: taper }, { path: 'M-3 0H-2', stroke: 0.5, round: true }];
+    const { positions, normals } = triangulateBoardSide(paths, polygons, { bores: [], layer: {
+        board, mask: board, copper, openings: [], silk: [], cutouts: [], copperMm: 0.035, maskMm: 0.01
+    } }).find(m => m.name === 'copper');
+    let taperChecks = 0, capChecks = 0, cornerChecks = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+        if (normals[i + 2] !== 0) continue;
+        const [x, y] = positions.subarray(i, i + 2), [nx, ny] = normals.subarray(i, i + 2);
+        if (x >= 0 && y === x*x && ny < 0) {
+            const length = Math.hypot(2*x, 1);
+            assert.ok(Math.hypot(nx - 2*x / length, ny + 1 / length) < 1e-5);
+            taperChecks++;
+        } else if (x < -3.001) {
+            assert.ok(Math.hypot(nx - (x + 3) * 4, ny - y * 4) < 0.0001);
+            capChecks++;
+        } else if (x === 0 && y === 2) {
+            assert.ok((nx === -1 && ny === 0) || (nx === 0 && ny === 1));
+            cornerChecks++;
+        }
+    }
+    assert.ok(taperChecks >= 8 && capChecks >= 8 && cornerChecks >= 4);
+});
+
+test('both mask rims follow the inner and outer bends of a curved copper trace', () => {
+    const ring = radius => Array.from({ length: 128 }, (_, i) => {
+        const angle = i * Math.PI / 64;
+        return [radius * Math.cos(angle), radius * Math.sin(angle)];
+    });
+    const outer = ring(3), inner = ring(2.7);
+    const path = points => 'M' + points.map(point => point.join(' ')).join('L') + 'Z';
+    const board = [{ path: 'M-4 -4H4V4H-4Z' }];
+    const { positions, indices } = triangulateBoardSide(paths, polygons, {
+        layer: {
+            board, mask: board, copper: [{ path: path(outer) + path(inner), evenOdd: true }],
+            openings: [], silk: [], cutouts: [], copperMm: 0.035, maskMm: 0.01
+        },
+        bores: []
+    }).find(mesh => mesh.name === 'mask');
+
+    // For a regular polygon the closest supporting line has the largest
+    // projection onto its outward normal. The offsets at the convex corners
+    // differ from this line distance by less than the 1 µm contour tolerance.
+    const halfStep = Math.PI / 128, apothem = Math.cos(halfStep);
+    let area = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+        const vertices = Array.from(indices.subarray(i, i + 3), j => positions.subarray(3 * j, 3 * j + 3));
+        const [a, b, c] = vertices;
+        const twiceArea = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if (twiceArea === 0) continue;
+        assert.ok(twiceArea > 0);
+        area += twiceArea / 2;
+        const [x, y, z] = [0, 1, 2].map(axis => (a[axis] + b[axis] + c[axis]) / 3);
+        if (!vertices.every(p => Math.abs(p[2] - z) < 1e-6)) continue;
+        const angle = Math.atan2(y, x);
+        const normalAngle = (2 * Math.floor(angle / (2 * halfStep)) + 1) * halfStep;
+        const projected = x * Math.cos(normalAngle) + y * Math.sin(normalAngle);
+        const distance = Math.max(0, projected - 3 * apothem, 2.7 * apothem - projected);
+        if (Math.abs(z - 0.045) < 1e-6) assert.ok(distance <= 0.001, 'upper plateau bridges a bend');
+        if (Math.abs(z - 0.01) < 1e-6) assert.ok(distance >= 0.034, 'lower plateau cuts into the shoulder');
+    }
+    assert.ok(Math.abs(area - 64) < 1e-5, 'continuous sheet over the entire board');
+});
+
+test('physical board surface preserves openings, mask height, silk and tented bores', () => {
+    const board = [{ path: 'M0 0H10V10H0Z' }];
+    const layer = {
+        board,
+        copper: [{ path: 'M1 1H9V6H1Z' }],
+        mask: board,
+        openings: [{ path: 'M2 2H4V4H2Z' }],
+        silk: [{ path: 'M5 2H6V3H5Z' }],
+        cutouts: [{ path: 'M8 8H9V9H8Z' }],
+        copperMm: 0.07,
+        maskMm: 0.025
+    };
+    const open = [
+        [2.5, 2.5],
+        [3, 2.5],
+        [3, 3],
+        [2.5, 3]
+    ];
+    const tented = [
+        [6.5, 2.5],
+        [7, 2.5],
+        [7, 3],
+        [6.5, 3]
+    ];
+    const meshes = triangulateBoardSide(paths, polygons, {
+        layer,
+        bores: [{ ring: open }, { ring: tented, cap: [tented] }]
+    });
+    function sample(x, y) {
+        const hits = [];
+        for (const { name, positions, indices } of meshes) {
+            for (let i = 0; i < indices.length; i += 3) {
+                const [a, b, c] = indices.slice(i, i + 3).map((vertex) => vertex * 3);
+                const side = (p, q) =>
+                    (positions[q] - positions[p]) * (y - positions[p + 1]) -
+                    (positions[q + 1] - positions[p + 1]) * (x - positions[p]);
+                const u = side(b, c),
+                    v = side(c, a),
+                    w = side(a, b),
+                    sum = u + v + w;
+                if (sum > 0 && Math.min(u, v, w) >= 0)
+                    hits.push([name, (u * positions[a + 2] + v * positions[b + 2] + w * positions[c + 2]) / sum]);
+            }
+        }
+        return hits;
+    }
+    for (const [x, y, layers] of [
+        [3.2, 3.35, { copper: 0.07 }],
+        [4.8, 2.13, { copper: 0.07, mask: 0.095 }],
+        [5.3, 2.4, { copper: 0.07, silk: 0.095 }],
+        [7.53, 7.26, { core: 0, mask: 0.025 }],
+        [6.71, 2.79, { mask: 0.025 }]
+    ]) {
+        const hits = sample(x, y);
+        assert.deepEqual(new Set(hits.map(([name]) => name)), new Set(Object.keys(layers)));
+        assert.ok(hits.every(([name, height]) => Math.abs(height - layers[name]) < 1e-6), JSON.stringify({ x, y, hits }));
+    }
+    assert.deepEqual(sample(2.72, 2.81), []);
+    assert.deepEqual(sample(8.32, 8.61), []);
+    const shoulder = sample(4.5, 6.035);
+    assert.ok(shoulder.some(([name, z]) => name === 'mask' && z > 0.025 && z < 0.095));
+    assert.ok(shoulder.some(([name, z]) => name === 'core' && z === 0));
+    const maskAt = y => sample(4.5, y).find(([name]) => name === 'mask')[1];
+    const inside = maskAt(5.99), edge = maskAt(6), outside = maskAt(6.01);
+    assert.ok(inside < 0.095 && inside > edge && edge > outside, 'the descent straddles the copper rim');
+    assert.ok(Math.abs(edge - (0.07 + 0.025 / 2)) < 1e-6, 'film still covers the copper corner');
+    // The mesh shoulder extends 60 µm either side of y = 6.
+    // Check the actual triangulated surface, including a point on each slope.
+    assert.ok(Math.abs(maskAt(6 - 0.061) - 0.095) < 1e-6);
+    assert.ok(maskAt(6 - 0.058) < 0.095 - 1e-5);
+    assert.ok(maskAt(6 + 0.058) > 0.025 + 1e-5);
+    assert.ok(Math.abs(maskAt(6 + 0.061) - 0.025) < 1e-6);
+});

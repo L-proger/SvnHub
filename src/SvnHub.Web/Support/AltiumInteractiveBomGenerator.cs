@@ -126,7 +126,8 @@ public sealed partial class AltiumInteractiveBomGenerator
 
         if (shape == "roundrect")
         {
-            result["radius"] = Round(Math.Min(size.X, size.Y) * 0.15);
+            var percent = pad.GetCornerRadiusPercentage(IsBottom(pad.Layer) ? 32 : 1);
+            result["radius"] = Round(PcbPad.CornerRadius(Math.Min(size.X, size.Y) / 2, percent));
         }
 
         if (pad.HoleSize.ToRaw() > 0)
@@ -275,6 +276,7 @@ public sealed partial class AltiumInteractiveBomGenerator
         PcbDocument board,
         IReadOnlyDictionary<string, AltiumBomRow>? schematicBomRows)
     {
+        using var trueType = new AltiumPcbTrueTypeLayout(board);
         var frontSilkscreen = new JsonArray();
         var backSilkscreen = new JsonArray();
         var frontFabrication = new JsonArray();
@@ -322,7 +324,7 @@ public sealed partial class AltiumInteractiveBomGenerator
             }
 
             var drawing = CreateTextDrawing(
-                board,
+                board, trueType,
                 text,
                 schematicBomRows,
                 respectComponentVisibility: !IsDesignatorHelperLayer(board, text.Layer));
@@ -450,6 +452,7 @@ public sealed partial class AltiumInteractiveBomGenerator
 
     private static JsonObject? CreateTextDrawing(
         PcbDocument board,
+        AltiumPcbTrueTypeLayout trueType,
         PcbText text,
         IReadOnlyDictionary<string, AltiumBomRow>? schematicBomRows,
         bool respectComponentVisibility)
@@ -475,7 +478,7 @@ public sealed partial class AltiumInteractiveBomGenerator
             return null;
         }
 
-        var geometry = AltiumPcbTextGeometryRenderer.Render(text, content);
+        var geometry = AltiumPcbTextGeometryRenderer.Render(text, content, trueType);
         if (geometry is null)
         {
             return null;

@@ -891,11 +891,16 @@ public sealed class PcbDocReader
 
     private void ReadTexts(CompoundFileAccessor accessor, PcbDocument document, Func<int, string?> wideStrings, CancellationToken cancellationToken)
     {
+        var ordinal = 0;
         ReadPrimitiveStorage(accessor, "Texts6", reader =>
         {
             var text = PcbLibReader.ReadText(reader, wideStrings);
             if (text != null)
+            {
+                text.SourceRecordIndex = ordinal;
                 document.AddText(text);
+            }
+            ordinal++;
         }, cancellationToken);
     }
 

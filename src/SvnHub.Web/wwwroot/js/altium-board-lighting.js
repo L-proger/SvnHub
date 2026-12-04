@@ -2,13 +2,13 @@ import * as THREE from '../lib/three/three.module.min.js';
 
 // Half extents on a plane one unit from the origin, in the emitter's local axes.
 const softboxes = [
-    { axis: [-0.85, 0.45, 1], halfSize: [0.16, 0.09], radiance: [6.0, 5.65, 5.2], intensity: 1.55 },
+    { axis: [1, 0, 1], aimAtBoard: true, up: [0, 1, 0], halfSize: [0.16, 0.09], radiance: [6.0, 5.65, 5.2], intensity: 1.55 },
     { axis: [1, 0.2, 0.35], halfSize: [0.14, 0.66], radiance: [2.1, 2.55, 3.1], intensity: 0.15 },
     { axis: [0.85, -0.55, -1], halfSize: [0.14, 0.08], radiance: [3.7, 3.8, 4.0], intensity: 1.45 }
 ];
 
-// Capture a linear HDR studio with two softboxes and a strip light. The same
-// PMREM provides the blurred backdrop and the roughness-dependent reflections.
+// Only the room supplies indirect lighting. The emitters contribute through
+// the direct lighting pass, where each one has its own visibility and shadow.
 export function studioEnvironment(renderer) {
     const studio = new THREE.Scene();
     const shell = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), new THREE.ShaderMaterial({
@@ -16,21 +16,10 @@ export function studioEnvironment(renderer) {
         vertexShader: 'varying vec3 direction; void main(){ direction = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
         fragmentShader: `
             varying vec3 direction;
-            float softbox(vec3 d, vec3 axis, vec2 halfSize) {
-                axis = normalize(axis);
-                float facing = dot(d, axis);
-                if (facing <= 0.0) return 0.0;
-                vec3 right = normalize(cross(axis, vec3(0.0, 0.0, 1.0)));
-                vec2 uv = vec2(dot(d, right), dot(d, cross(right, axis))) / facing;
-                vec2 edge = abs(uv) / halfSize;
-                return 1.0 - smoothstep(0.86, 1.0, max(edge.x, edge.y));
-            }
             void main() {
                 vec3 d = normalize(direction);
                 float sweep = smoothstep(-0.32, 0.68, dot(d.xy, vec2(-0.46, 0.89)));
                 vec3 room = mix(vec3(0.055, 0.072, 0.095), vec3(0.39, 0.43, 0.47), sweep);
-                ${softboxes.map(({ radiance, axis, halfSize }) =>
-                    `room += vec3(${radiance}) * softbox(d, vec3(${axis}), vec2(${halfSize}));`).join('\n')}
                 gl_FragColor = vec4(room, 1.0);
             }`
     }));
@@ -55,20 +44,22 @@ export function studioLights(scene) {
     });
 }
 
-export function fitStudioShadows(lights, bounds) {
-    const center = bounds.getCenter(new THREE.Vector3());
+export function fitStudioShadows(lights, bounds, boardBounds, castShadows) {
+    const assemblyCenter = bounds.getCenter(new THREE.Vector3());
+    const boardCenter = boardBounds.getCenter(new THREE.Vector3());
     const dimensions = bounds.getSize(new THREE.Vector3());
-    const span = Math.max(0.01, dimensions.length());
     return lights.map((light, i) => {
         const axis = new THREE.Vector3(...softboxes[i].axis).normalize();
+        const center = softboxes[i].aimAtBoard ? boardCenter : assemblyCenter;
+        const span = Math.max(0.01, dimensions.length() + 2 * center.distanceTo(assemblyCenter));
         light.position.copy(center).addScaledVector(axis, span);
         light.target.position.copy(center);
-        light.castShadow = true;
+        light.castShadow = castShadows;
         light.shadow.mapSize.set(2048, 2048);
         light.shadow.normalBias = span / 3500;
         light.shadow.bias = -0.00005;
         const camera = light.shadow.camera;
-        camera.up.set(0, 0, 1); // Match the orientation of the rectangular emitter in the environment.
+        camera.up.fromArray(softboxes[i].up ?? [0, 0, 1]);
         Object.assign(camera, { left: -span / 2, right: span / 2, bottom: -span / 2, top: span / 2,
             near: span * 0.25, far: span * 1.75 });
         camera.updateProjectionMatrix();
@@ -95,9 +86,80 @@ export function applyStudioShadows(material, footprints) {
     };
 }
 
+// Each tile stores the highest top and deepest bottom in its footprint. An
+// averaged depth mip cannot rule out an intersection with a narrow pin.
+const heightTileSize = 8;
+const coarseTileSize = heightTileSize * heightTileSize;
+
+function captureTileBounds(renderer, top, bottom) {
+    const options = {
+        format: THREE.RGBAFormat, type: top.texture.type, depthBuffer: false,
+        minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
+    };
+    const w = Math.ceil(top.width / heightTileSize), h = Math.ceil(top.height / heightTileSize);
+    const fine = new THREE.WebGLRenderTarget(w, h, options);
+    // Pack both levels in one sampler. Only the final atlas survives the capture.
+    const atlas = new THREE.WebGLRenderTarget(w, h + Math.ceil(h / heightTileSize), options);
+    const geometry = new THREE.PlaneGeometry(2, 2);
+    const material = new THREE.ShaderMaterial({
+        depthTest: false, depthWrite: false,
+        uniforms: { upper: { value: top.texture }, lower: { value: bottom.texture }, packAtlas: { value: false } },
+        vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+        fragmentShader: `
+            uniform sampler2D upper, lower;
+            uniform bool packAtlas;
+            void main() {
+                ivec2 size = textureSize(upper, 0);
+                ivec2 tile = ivec2(gl_FragCoord.xy);
+                if (packAtlas) {
+                    if (tile.y < size.y) {
+                        gl_FragColor = texelFetch(upper, tile, 0);
+                        return;
+                    }
+                    tile.y -= size.y;
+                    if (tile.x * ${heightTileSize} >= size.x) discard;
+                }
+                ivec2 base = tile * ${heightTileSize};
+                vec4 bounds = vec4(0.0, 0.0, 1.0, 1.0);
+                for (int y = 0; y < ${heightTileSize}; ++y) {
+                    for (int x = 0; x < ${heightTileSize}; ++x) {
+                        ivec2 p = min(base + ivec2(x, y), size - 1);
+                        vec4 sampleBounds = texelFetch(upper, p, 0);
+                        if (!packAtlas) {
+                            float lowerDepth = texelFetch(lower, ivec2(size.x - 1 - p.x, p.y), 0).r;
+                            sampleBounds = vec4(sampleBounds.r, lowerDepth, sampleBounds.r, lowerDepth);
+                        }
+                        bounds.rg = max(bounds.rg, sampleBounds.rg);
+                        bounds.ba = min(bounds.ba, sampleBounds.ba);
+                    }
+                }
+                gl_FragColor = bounds;
+            }`
+    });
+    try {
+        const quad = new THREE.Mesh(geometry, material);
+        quad.frustumCulled = false;
+        const camera = new THREE.Camera();
+        renderer.setRenderTarget(fine);
+        renderer.render(quad, camera);
+        material.uniforms.upper.value = fine.texture;
+        material.uniforms.packAtlas.value = true;
+        renderer.setRenderTarget(atlas);
+        renderer.render(quad, camera);
+        return atlas;
+    } catch (error) {
+        atlas.dispose();
+        throw error;
+    } finally {
+        fine.dispose();
+        geometry.dispose();
+        material.dispose();
+    }
+}
+
 // The assembled PCB is static. Capture its outermost opaque surfaces from each
 // side once. World-space lookups keep contacts stable while orbiting or zooming.
-export function applyBoardOcclusion(renderer, assembly, bounds, thickness) {
+export function applyBoardOcclusion(renderer, assembly, bounds) {
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
     const padding = 4; // millimetres, also leaves a clear border for edge samples
@@ -138,7 +200,7 @@ export function applyBoardOcclusion(renderer, assembly, bounds, thickness) {
     const previousTarget = renderer.getRenderTarget();
     const clearColor = renderer.getClearColor(new THREE.Color());
     const clearAlpha = renderer.getClearAlpha();
-    let top, bottom;
+    let top, bottom, tiles;
     try {
         assembly.traverse(object => {
             if (!object.isMesh) return;
@@ -148,8 +210,10 @@ export function applyBoardOcclusion(renderer, assembly, bounds, thickness) {
         renderer.setClearColor(0x000000, 0);
         top = capture(false);
         bottom = capture(true);
+        tiles = captureTileBounds(renderer, top, bottom);
     } catch (error) {
         top?.dispose();
+        bottom?.dispose();
         throw error;
     } finally {
         renderer.setClearColor(clearColor, clearAlpha);
@@ -162,12 +226,13 @@ export function applyBoardOcclusion(renderer, assembly, bounds, thickness) {
     const uniforms = {
         pcbOcclusionStrength: strength,
         pcbDepthTop: { value: top.texture }, pcbDepthBottom: { value: bottom.texture },
+        pcbDepthTiles: { value: tiles.texture },
         pcbFootprint: { value: new THREE.Vector4(center.x, center.y, 1 / width, 1 / height) },
-        pcbLevels: { value: new THREE.Vector3(minZ, maxZ, thickness * 0.5) },
+        pcbLevels: { value: new THREE.Vector2(minZ, maxZ) },
         pcbBias: { value: Math.max(0.045, 0.75 / pixelsPerMm, floatHeights ? 0 : (maxZ - minZ) / 255) },
         pcbPixelsPerMm: { value: pixelsPerMm }
     };
-    for (const material of materials) {
+    function apply(material) {
         // Extend the board's normal-map shader as well as standard STEP materials.
         const previous = material.onBeforeCompile;
         const key = material.customProgramCacheKey();
@@ -182,7 +247,9 @@ export function applyBoardOcclusion(renderer, assembly, bounds, thickness) {
         };
         material.needsUpdate = true;
     }
-    return { strength, dispose() { top.dispose(); bottom.dispose(); } };
+    for (const material of materials) apply(material);
+    return { strength, apply, textures: [top.texture, bottom.texture, tiles.texture],
+        dispose() { top.dispose(); bottom.dispose(); tiles.dispose(); } };
 }
 
 // Percentage-closer soft shadows in an orthographic light camera. All offsets
@@ -247,10 +314,78 @@ const studioShadowSampling = `
 const occlusionSampling = `
     varying vec3 pcbPosition;
     uniform float pcbOcclusionStrength;
-    uniform sampler2D pcbDepthTop, pcbDepthBottom;
+    uniform sampler2D pcbDepthTop, pcbDepthBottom, pcbDepthTiles;
     uniform vec4 pcbFootprint;
-    uniform vec3 pcbLevels;
+    uniform vec2 pcbLevels;
     uniform float pcbBias, pcbPixelsPerMm;
+    // Intersect the ray segment within a cell against its two captured heights.
+    float overlapDepth(vec2 heights, float entryZ, float exitZ) {
+        if (min(heights.x, heights.y) <= 0.0) return -1.0;
+        float upper = mix(pcbLevels.x, pcbLevels.y, heights.x);
+        float lower = mix(pcbLevels.y, pcbLevels.x, heights.y);
+        return min(upper - min(entryZ, exitZ), max(entryZ, exitZ) - lower) - pcbBias;
+    }
+    // RG encloses every column. BA is the slab common to all columns (empty if
+    // any texel is empty). The response denominator only grows along the ray.
+    bool skipHeightTile(ivec2 tile, float z, float exitZ, float softness, inout float best) {
+        vec4 bounds = texelFetch(pcbDepthTiles, tile, 0);
+        best = max(best, overlapDepth(bounds.ba, z, z) / softness);
+        return overlapDepth(bounds.rg, z, exitZ) <= best * softness;
+    }
+    float gridExit(vec2 edge, vec2 start, vec2 invSpeed, bvec2 stationary, float limit) {
+        vec2 t = mix(abs(edge - start) * invSpeed, vec2(1e30), stationary);
+        return min(limit, min(t.x, t.y));
+    }
+    float reflectionOcclusion(vec3 ray, vec3 worldN, float roughness) {
+        ivec2 size = textureSize(pcbDepthTop, 0);
+        vec3 origin = pcbPosition + worldN * pcbBias;
+        vec2 scale = pcbFootprint.zw * vec2(size);
+        vec2 start = (origin.xy - pcbFootprint.xy) * scale + 0.5 * vec2(size);
+        vec2 speed = ray.xy * scale; // texels per mm along the unit ray
+        vec2 invSpeed = 1.0 / max(abs(speed), vec2(1e-12));
+        vec2 forward = step(vec2(0.0), speed);
+        vec2 edge = mix(vec2(0.0), vec2(size), forward);
+        bvec2 stationary = lessThan(abs(speed), vec2(1e-12));
+        float zEdge = ray.z >= 0.0 ? pcbLevels.y : pcbLevels.x;
+        float limit = gridExit(edge, start, invSpeed, stationary, abs(zEdge - origin.z) / max(abs(ray.z), 1e-12));
+        float distanceMm = 0.0, best = 0.0;
+        float projectedLength = max(abs(speed.x), abs(speed.y)) * limit;
+        float coarseEnd = projectedLength > ${heightTileSize * 2}.0 ? 0.0 : limit;
+        float fineEnd = projectedLength > 1.0 ? 0.0 : limit;
+        int coarseRow = (size.y + ${heightTileSize - 1}) / ${heightTileSize};
+        // Remember exit distances when descending: siblings share their parent's lookup.
+        while (distanceMm < limit) {
+            vec2 p = start + speed * distanceMm;
+            ivec2 cell = ivec2(floor(p + sign(speed) * 0.0005));
+            if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, size))) break;
+            float z = origin.z + ray.z * distanceMm;
+            float softness = 0.18 + distanceMm * roughness * 0.6;
+            if (distanceMm >= coarseEnd) {
+                ivec2 tile = cell / ${coarseTileSize};
+                coarseEnd = gridExit((vec2(tile) + forward) * ${coarseTileSize}.0, start, invSpeed, stationary, limit);
+                if (coarseEnd <= distanceMm) break;
+                bool skip = skipHeightTile(tile + ivec2(0, coarseRow), z, origin.z + ray.z * coarseEnd, softness, best);
+                if (best >= 1.0) return 1.0;
+                if (skip) { distanceMm = coarseEnd; continue; }
+            }
+            if (distanceMm >= fineEnd) {
+                ivec2 tile = cell / ${heightTileSize};
+                fineEnd = gridExit((vec2(tile) + forward) * ${heightTileSize}.0, start, invSpeed, stationary, coarseEnd);
+                if (fineEnd <= distanceMm) break;
+                bool skip = skipHeightTile(tile, z, origin.z + ray.z * fineEnd, softness, best);
+                if (best >= 1.0) return 1.0;
+                if (skip) { distanceMm = fineEnd; continue; }
+            }
+            float end = gridExit(vec2(cell) + forward, start, invSpeed, stationary, fineEnd);
+            vec2 height = vec2(texelFetch(pcbDepthTop, cell, 0).r,
+                texelFetch(pcbDepthBottom, ivec2(size.x - 1 - cell.x, cell.y), 0).r);
+            best = max(best, overlapDepth(height, z, origin.z + ray.z * end) / softness);
+            if (best >= 1.0) return 1.0;
+            if (end <= distanceMm) break;
+            distanceMm = end;
+        }
+        return smoothstep(0.0, 1.0, best);
+    }
     float blockerHeight(vec2 offset, float side, float coneWidth) {
         vec2 uv = (pcbPosition.xy + offset - pcbFootprint.xy) * pcbFootprint.zw + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return -10000.0;
@@ -260,35 +395,37 @@ const occlusionSampling = `
         float origin = side > 0.0 ? pcbLevels.x : -pcbLevels.y;
         return origin + height * (pcbLevels.y - pcbLevels.x) - side * pcbPosition.z - pcbBias;
     }
-    float horizon(vec2 direction, float distanceMm, float side) {
-        float rise = max(blockerHeight(direction * distanceMm, side, distanceMm * 0.65), 0.0);
-        return rise * rise / (distanceMm * distanceMm + rise * rise);
+    float horizon(vec2 direction, float distanceMm, float topWeight) {
+        vec2 offset = direction * distanceMm;
+        float coneWidth = distanceMm * 0.65;
+        vec2 rise = vec2(0.0);
+        if (topWeight > 0.0) rise.x = max(blockerHeight(offset, 1.0, coneWidth), 0.0);
+        if (topWeight < 1.0) rise.y = max(blockerHeight(offset, -1.0, coneWidth), 0.0);
+        vec2 squared = rise * rise;
+        vec2 horizons = squared / (distanceMm * distanceMm + squared);
+        return mix(horizons.y, horizons.x, topWeight);
     }
 `;
 
 const indirectOcclusion = `
-    float pcbSide = pcbPosition.z >= pcbLevels.z ? 1.0 : -1.0;
     vec3 worldN = inverseTransformDirection(normal, viewMatrix);
+    // Cosine-weighted fraction of the surface hemisphere above the board's XY plane.
+    // A vertical wall receives diffuse light from both hemispheres along its entire height.
+    float topWeight = clamp(0.5 * (1.0 + worldN.z), 0.0, 1.0);
     float blocked = 0.0;
     for (int i = 0; i < 8; i++) {
         float a = (float(i) + 0.5) * 0.78539816;
         vec2 dir = vec2(cos(a), sin(a));
-        float nearHorizon = horizon(dir, 0.40, pcbSide);
-        float farHorizon = horizon(dir, 1.65, pcbSide);
+        float nearHorizon = horizon(dir, 0.40, topWeight);
+        float farHorizon = horizon(dir, 1.65, topWeight);
         float facing = clamp(1.0 + dot(worldN.xy, dir) * 2.0, 0.0, 2.0);
         blocked += facing * max(nearHorizon, 0.62 * farHorizon);
     }
     float visibility = clamp(1.0 - 0.85 * blocked / 8.0, 0.18, 1.0);
     reflectedLight.indirectDiffuse *= mix(1.0, visibility, pcbOcclusionStrength);
 
-    vec3 ray = reflect(normalize(pcbPosition - cameraPosition), worldN);
-    float reflectionBlock = 0.0;
-    for (int i = 0; i < 3; i++) {
-        float dist = 0.45 * exp2(float(i) * 1.5);
-        float coneWidth = max(0.12, dist * (0.18 + 0.75 * material.roughness));
-        float gap = blockerHeight(ray.xy * dist + worldN.xy * pcbBias, pcbSide, coneWidth) - pcbSide * ray.z * dist;
-        reflectionBlock = max(reflectionBlock, smoothstep(0.0, 0.18 + dist * material.roughness * 0.6, gap));
-    }
+    vec3 ray = reflect(-inverseTransformDirection(geometryViewDir, viewMatrix), worldN);
+    float reflectionBlock = pcbOcclusionStrength > 0.0 ? reflectionOcclusion(ray, worldN, material.roughness) : 0.0;
     float specularVisibility = mix(1.0 - 0.82 * reflectionBlock, visibility, material.roughness);
     reflectedLight.indirectSpecular *= mix(1.0, specularVisibility, pcbOcclusionStrength);
 `;

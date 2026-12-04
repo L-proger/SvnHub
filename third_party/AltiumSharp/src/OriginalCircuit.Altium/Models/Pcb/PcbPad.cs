@@ -149,9 +149,19 @@ public sealed class PcbPad : IPcbPad
     public string? Net { get; set; }
 
     /// <summary>
-    /// Corner radius for rounded rectangle shape (0-100%).
+    /// Corner radius as a percentage of half the shorter copper pad side (0-100%).
     /// </summary>
     public int CornerRadiusPercentage { get; set; } = 50;
+
+    public int GetCornerRadiusPercentage(int copperLayer)
+    {
+        if (Mode == 0 || HasRoundedRectByte == 0 || copperLayer is < 1 or > 32 || PerLayerShapes[copperLayer - 1] == 0)
+            return CornerRadiusPercentage;
+        return PerLayerCornerRadii[copperLayer - 1];
+    }
+
+    public static double CornerRadius(double halfShortSide, int percentage) =>
+        halfShortSide * Math.Clamp(percentage, 0, 100) / 100;
 
     /// <summary>
     /// Pad stack mode (0=Simple, 1=Top-Mid-Bottom, 2=Full Stack).

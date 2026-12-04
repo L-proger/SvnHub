@@ -30,7 +30,7 @@ builder.Services.AddRazorPages();
 builder.Services.AddResponseCompression(compression =>
 {
     compression.EnableForHttps = true;
-    compression.MimeTypes = [AltiumBoardScene.ContentType, AltiumConnectionIndex.ContentType];
+    compression.MimeTypes = [AltiumBoardScene.ContentType, AltiumConnectionIndex.ContentType, "image/svg+xml"];
     compression.Providers.Add<BrotliCompressionProvider>();
     compression.Providers.Add<GzipCompressionProvider>();
 });

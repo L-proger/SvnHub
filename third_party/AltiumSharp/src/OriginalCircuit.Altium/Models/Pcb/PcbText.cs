@@ -66,6 +66,9 @@ public enum PcbTextJustification
 /// </summary>
 public sealed class PcbText : IPcbText
 {
+    /// <summary>Ordinal in Texts6/Data, used by LettersGeometry to identify the font at this size.</summary>
+    public int SourceRecordIndex { get; internal set; } = -1;
+
     /// <inheritdoc />
     public string Text { get; set; } = string.Empty;
 
