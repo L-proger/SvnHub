@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { triangulateBoardSide } from '../src/SvnHub.Web/wwwroot/js/altium-board-triangulation.js';
+import { contourPicker, rulerContours } from '../src/SvnHub.Web/wwwroot/js/altium-board-ruler-contours.js';
 import { maskDrop, maskDropSlope, maskEdgeWeight } from '../src/SvnHub.Web/wwwroot/js/altium-mask-relief.js';
 import { filmOpticalDensity } from '../src/SvnHub.Web/wwwroot/js/altium-board-coating.js';
 import { Color } from '../src/SvnHub.Web/wwwroot/lib/three/three.module.min.js';
@@ -13,6 +14,48 @@ async function load(path) {
     return require(base + '.js')({ wasmBinary: await readFile(new URL(base + '.wasm', import.meta.url)) });
 }
 const [paths, polygons] = await Promise.all([load('pathkit/pathkit'), load('clipper2/clipper2z')]);
+
+test('2D ruler snaps to finished pad/spoke junctions and the rim of a drill', () => {
+    const square = [{ path: 'M-5 -5H5V5H-5Z' }];
+    const pick = contourPicker(rulerContours(paths, polygons, {
+        board: square, mask: square, opacity: .7, openings: [{ path: 'M-2 -2H2V2H-2Z' }],
+        copper: [{ path: 'M-1 -1H1V1H-1Z' }, { path: 'M0 .2H3V.45H0Z' }],
+        holes: [{ path: 'M-.5 0a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0Z' }], cutouts: [], recess: [], silk: []
+    }));
+    for (const [x, y] of [[1, .2], [1, .45], [2, .2]]) {
+        const corner = pick(x + .01, y - .01, .05);
+        assert.ok(corner.corner && Math.hypot(corner.x - x, corner.y - y) < .00001);
+    }
+    assert.equal(pick(0, .45, .02), null); // overlapped primitive inside the hole
+    const rim = pick(.52, 0, .05);
+    assert.ok(!rim.corner && Math.abs(Math.hypot(rim.x, rim.y) - .5) < .001);
+});
+
+test('axis-constrained ruler snaps at an edge intersection and ignores nearby off-axis corners', () => {
+    const pick = contourPicker([[0, 0, 8, 4, 8, 0]]);
+    const horizontal = pick(3.9, 2, .2, { direction: [1, 0] });
+    assert.ok(!horizontal.corner && horizontal.y === 2 && Math.abs(horizontal.x - 4) < 1e-12);
+    const vertical = pick(4, 2.1, .2, { direction: [0, 1] });
+    assert.ok(!vertical.corner && vertical.x === 4 && Math.abs(vertical.y - 2) < 1e-12);
+    assert.deepEqual(pick(7.9, 3.95, .2, { direction: [1, 0] }), { x: 7.9, y: 3.95, corner: false });
+    assert.equal(pick(8.03, 2, .1, { direction: [0, 1] }), null);
+    assert.deepEqual(pick(5, 0, .2, { direction: [1, 0] }), { x: 5, y: 0, corner: false });
+    assert.deepEqual(pick(7.95, 0, .2, { direction: [1, 0] }), { x: 8, y: 0, corner: true });
+});
+
+test('perpendicular ruler measures a rotated trace from either edge', () => {
+    // Parallel edges have tangent (4, 3) and are 2.5 mm apart.
+    const pick = contourPicker([[0, 0, 8, 6, 6.5, 8, -1.5, 2]]);
+    for (const [a, b] of [[[4, 3], [2.5, 5]], [[2.5, 5], [4, 3]]]) {
+        const start = pick(...a, .1, { wantNormal: true });
+        const [ux, uy] = start.normal;
+        assert.ok(Math.abs(4 * ux + 3 * uy) < 1e-12);
+        const end = pick(b[0] + .03 * ux, b[1] + .03 * uy, .1, { direction: start.normal });
+        assert.ok(Math.hypot(end.x - b[0], end.y - b[1]) < 1e-12);
+        assert.ok(Math.abs(Math.hypot(end.x - start.x, end.y - start.y) - 2.5) < 1e-12);
+    }
+    assert.equal(pick(0, 0, .1, { wantNormal: true }).normal, undefined);
+});
 
 test('mask shoulder normals follow the height through the outer roll-off', () => {
     for (const copper of [0.009, 0.01800098, 0.07]) {

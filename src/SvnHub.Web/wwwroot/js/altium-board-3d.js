@@ -7,6 +7,7 @@ import { importStepModels } from './altium-step-pool.js';
 import { sceneStats } from './altium-scene-stats.js';
 import { surfaceLayerCss } from './altium-board-layers.js';
 import { applySelectionDimming } from './altium-board-selection.js';
+import { sceneRuler } from './altium-board-ruler-3d.js';
 
 const radians = THREE.MathUtils.degToRad;
 const vectors = points => points.map(([x, y]) => new THREE.Vector2(x, y));
@@ -155,7 +156,19 @@ export function boardBody(data) {
         drills.set(hole, result);
         return result;
     }
-    return (surfaces, bores, board, revealDrills) => boardMesh(data, islands, curveEdges, contour, surfaces, bores, board, revealDrills);
+    const build = (surfaces, bores, board, revealDrills) => boardMesh(data, islands, curveEdges, contour, surfaces, bores, board, revealDrills);
+    build.apertures = (bottom, maskVisible) => {
+        const apertures = [];
+        for (const hole of data.holes) {
+            if ((bottom ? hole.floorZ : hole.ceilingZ) != null) continue;
+            const cap = maskVisible && (bottom ? hole.bottomCap : hole.topCap);
+            if (cap === true) continue;
+            const drill = contour(hole);
+            if (drill) apertures.push([drill.ring.map(p => p.toArray()), ...(cap || [])]);
+        }
+        return apertures;
+    };
+    return build;
 }
 
 function boardMesh(data, islands, curveEdges, contour, surfaces, bores, board = new THREE.Group(), revealDrills = false) {
@@ -232,11 +245,14 @@ function boardMesh(data, islands, curveEdges, contour, surfaces, bores, board = 
     for (const [side, membranes] of caps.entries()) {
         const z = side === 0 ? thickness : 0;
         const material = surfaces[side].material;
-        board.add(new THREE.Mesh(boardFace(faces[side], width, height, z, side === 1), material));
+        const face = new THREE.Mesh(boardFace(faces[side], width, height, z, side === 1), material);
+        face.userData.boardSide = side;
+        board.add(face);
         if (membranes.length) {
             material.side = THREE.DoubleSide;
             const cap = new THREE.Mesh(boardFace(new THREE.ShapeGeometry(membranes), width, height, z, side === 1), material);
             cap.userData.pcbLayer = side ? 38 : 37;
+            cap.userData.boardSide = side;
             board.add(cap);
         }
     }
@@ -258,11 +274,31 @@ function bodyMaterial(body, group = {}) {
     const color = rgb ? new THREE.Color().setRGB(...rgb.slice(0, 3)) : new THREE.Color(body.color);
     const style = group.style || {};
     const opacity = THREE.MathUtils.clamp(body.opacity * (style.opacity ?? 1) * (rgb?.[3] ?? 1), 0, 1);
-    return new THREE.MeshPhysicalMaterial({ color, opacity, transparent: opacity < 1, side: THREE.DoubleSide,
+    const material = new THREE.MeshPhysicalMaterial({ color, opacity, transparent: opacity < 1, side: THREE.DoubleSide,
         roughness: THREE.MathUtils.clamp(style.roughness ?? 0.44, 0.02, 1),
         specularIntensity: THREE.MathUtils.clamp(style.specular ?? 0.5, 0, 1),
         specularColor: style.specularColor
             ? new THREE.Color().setRGB(...style.specularColor, THREE.SRGBColorSpace) : 0xffffff });
+    if (style.ambient !== undefined || style.diffuse !== undefined || style.specular !== undefined) {
+        if (style.specular !== undefined) material.defines.STEP_SPECULAR_REFLECTANCE = 1;
+        material.onBeforeCompile = shader => {
+            shader.uniforms.stepDiffuseWeights = { value: new THREE.Vector2(
+                THREE.MathUtils.clamp(style.diffuse ?? 1, 0, 1),
+                THREE.MathUtils.clamp(style.ambient ?? 1, 0, 1)) };
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', '#include <common>\nuniform vec2 stepDiffuseWeights;')
+                .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+                    #ifdef STEP_SPECULAR_REFLECTANCE
+                        // Use the authored reflection as GGX F0. Three's default
+                        // dielectric interface would attenuate it by a further 0.04.
+                        material.specularColor = specularColor * specularIntensity;
+                    #endif`)
+                .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+                    reflectedLight.directDiffuse *= stepDiffuseWeights.x;
+                    reflectedLight.indirectDiffuse *= stepDiffuseWeights.y;`);
+        };
+    }
+    return material;
 }
 
 function placeModel(body, meshes, thickness, materials) {
@@ -286,7 +322,7 @@ function placeModel(body, meshes, thickness, materials) {
     return group;
 }
 
-export async function createBoardView(stage, url, status, onInteractive) {
+export async function createBoardView(stage, url, status, onInteractive, onCameraChange) {
     const response = await fetch(url, { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Board data: HTTP ' + response.status);
     const data = await response.json();
@@ -358,6 +394,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
     stage.addEventListener('board-mode-change', onModeChange);
     function updateView() {
         render();
+        onCameraChange?.();
         scheduleDetail();
     }
     controls.addEventListener('change', updateView);
@@ -588,7 +625,8 @@ export async function createBoardView(stage, url, status, onInteractive) {
         updateShadows();
         resize.observe(stage);
         reset(stage.dataset.side);
-        onInteractive?.({ reset, setComponentsVisible, setGeometryVisible, setLayers });
+        onInteractive?.({ reset, setComponentsVisible, setGeometryVisible, setLayers,
+            ruler: sceneRuler(camera, renderer.domElement, assembly, texturedBoard, data, () => layerState.hidden, buildBody.apertures) });
         const { attachBoardProbe } = await import('./altium-board-probe.js');
         detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick, selectionActive);
         const materials = new Map();

@@ -44,6 +44,7 @@
                         <div class="small text-muted" role="status" data-pcb-layer-status></div>
                     </div>
                 </div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-board-ruler aria-pressed="false">Ruler</button>
                 <label class="small align-self-center text-nowrap" hidden>
                     <input type="checkbox" class="form-check-input me-1" data-altium-geometry disabled />
                     Mesh surface
@@ -66,6 +67,16 @@
             }
         </div>
     </div>
+    @if (Model.IsAltiumPcbDocument)
+    {
+        <div class="pcb-ruler-panel" data-ruler-panel hidden>
+            <label><input type="checkbox" class="form-check-input me-1" data-ruler-snap checked /> Snap to geometry</label>
+            <output data-ruler-result></output>
+        </div>
+        <svg class="pcb-ruler-overlay" aria-hidden="true" hidden>
+            <line /><circle r="4" /><circle r="4" /><circle class="pcb-ruler-target" r="7" />
+        </svg>
+    }
     <iframe class="altium-preview-frame"
             data-altium-frame="@(Model.IsAltiumPcbDocument ? "board" : "schematic")"
             title="@System.IO.Path.GetFileName(Model.AltiumDocumentPath)"

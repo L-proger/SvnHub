@@ -60,6 +60,7 @@ async function openInspector(root) {
     const response = await fetch(root.dataset.indexUrl);
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
+    if (pcbFrame) pcbFrame.pcbArtwork = { shapes: data.pcb, scale: data.scale };
     const sheets = select ? data.sheets.filter(s => urls.has(s.path)) : data.sheets;
     if (schFrame && !sheets.length) throw new Error('No matching schematic sheets');
     if (schFrame && !select) urls.set(sheets[0].path, schFrame.src);
@@ -185,6 +186,7 @@ async function openInspector(root) {
         svg.append(group);
         overlays.set(frame,group);
         onPick(svg, e => {
+            if (board && frame.closest('.is-measuring')) return;
             const matrix = group.getScreenCTM();
             if (!matrix) return;
             const p = new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());

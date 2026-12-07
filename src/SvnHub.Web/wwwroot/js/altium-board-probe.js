@@ -7,6 +7,7 @@ export function attachBoardProbe(stage, camera, highlights, components, data, su
     const animate = selectionAnimation(stage, phase, render, lifecycle.signal);
     const canvas = stage.querySelector('canvas');
     onPick(canvas, e => {
+        if (stage.closest('.is-measuring')) return;
         const hit = pick(e);
         let object = hit?.object;
         while (object && object.userData.component == null) object = object.parent;

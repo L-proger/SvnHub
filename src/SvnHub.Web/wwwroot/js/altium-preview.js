@@ -35,6 +35,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     let svg = null;
+    let ruler;
     let viewport;
     let layers;
     let baseViewBox = null;
@@ -69,6 +70,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
 
     function setViewBox(x, y, width, height) {
         svg.setAttribute('viewBox', [x, y, width, height].join(' '));
+        ruler?.draw();
     }
 
     function resetView() {
@@ -133,6 +135,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         svg.style.display = 'block';
         svg.style.pointerEvents = 'all';
         viewport = { width, height };
+        ruler?.attachSvg(svg);
         layers?.showSvg(svg, frame.dataset.boardSide, viewport);
         resetView();
 
@@ -197,6 +200,20 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     const componentsToggle = root.querySelector('[data-altium-components]');
     const geometryToggle = root.querySelector('[data-altium-geometry]');
     let boardControls = null;
+    const rulerButton = root.querySelector('[data-board-ruler]');
+    rulerButton?.addEventListener('click', async () => {
+        if (!ruler) {
+            rulerButton.disabled = true;
+            try {
+                const { boardRuler } = await import(new URL('altium-board-ruler.js', moduleUrl));
+                ruler = boardRuler(root, frame, stage, () => boardControls, () => viewport, () => layers?.state().hidden);
+                if (svg) ruler.attachSvg(svg);
+            } finally {
+                rulerButton.disabled = false;
+            }
+        }
+        ruler.toggle();
+    });
     let geometryPending = false;
     geometryToggle?.addEventListener('change', async () => {
         geometryToggle.disabled = true;
@@ -247,6 +264,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     async function showMode(button) {
+        if (mode !== button.dataset.altiumMode) ruler?.clear();
         mode = button.dataset.altiumMode;
         select(modes, button);
         stage.hidden = mode !== '3d';
@@ -272,7 +290,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
                     geometryToggle.disabled = false;
                     controls.setComponentsVisible(componentsToggle.checked);
                     if (layers) controls.setLayers(layers.state());
-                }));
+                }, () => ruler?.draw()));
             view = await loading;
             setStatus(view.notice);
         } catch (error) {

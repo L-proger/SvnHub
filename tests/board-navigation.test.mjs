@@ -2,11 +2,59 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from '../src/SvnHub.Web/wwwroot/lib/three/three.module.min.js';
 import { boardBody } from '../src/SvnHub.Web/wwwroot/js/altium-board-3d.js';
+import { sceneRuler } from '../src/SvnHub.Web/wwwroot/js/altium-board-ruler-3d.js';
+import { rulerRaycast } from '../src/SvnHub.Web/wwwroot/js/altium-ruler-raycast.js';
 import { BoardControls, fitBoardClipPlanes } from '../src/SvnHub.Web/wwwroot/js/altium-board-controls.js';
 import { detailRects } from '../src/SvnHub.Web/wwwroot/js/altium-board-surface.js';
 
 const board = { width: 108, height: 168, thickness: 1.6 };
 const pixels = { width: 1256, height: 910 };
+
+test('3D ruler uses visible component creases, rejects face diagonals and occluded corners', async () => {
+    const camera = new THREE.PerspectiveCamera(40, 1, .01, 100);
+    camera.position.set(0, 0, 10);
+    camera.updateMatrixWorld();
+    const scene = new THREE.Group(), boardFaces = new THREE.Group();
+    const part = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 1), new THREE.MeshBasicMaterial());
+    scene.add(part);
+    const canvas = { clientWidth: 600, clientHeight: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 600 }) };
+    const ruler = sceneRuler(camera, canvas, scene, boardFaces, board, () => new Set(), () => []);
+    function pick(p, dx = 0, dy = 0) {
+        const [x, y] = ruler.project(p.toArray());
+        return ruler.pick({ clientX: x + dx, clientY: y + dy }, 9, () => {});
+    }
+    assert.equal(pick(new THREE.Vector3(0, 0, .5)).snapped, false);
+    const corner = new THREE.Vector3(1, 1, .5);
+    assert.deepEqual(pick(corner, -2, 2).point, corner.toArray());
+    const cover = new THREE.Mesh(new THREE.BoxGeometry(.04, .04, .05), part.material);
+    cover.position.copy(corner).multiplyScalar(.95);
+    cover.position.z = .975;
+    scene.add(cover);
+    scene.updateMatrixWorld();
+    assert.notDeepEqual(pick(corner, -3, 4).point, corner.toArray());
+
+    cover.visible = false;
+    camera.position.set(3, 2, 8);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const edge = new THREE.Vector3(.4, 1, .5);
+    const hit = pick(edge);
+    assert.ok(hit.snapped && new THREE.Vector3(...hit.point).distanceTo(edge) < .00001);
+});
+
+test('ruler ray culling preserves hits and occlusion distance on a transformed indexed mesh', () => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(8, 12, 70, 70), new THREE.MeshBasicMaterial());
+    mesh.rotation.y = .4;
+    mesh.position.set(2, 3, 1);
+    mesh.updateMatrixWorld();
+    const cast = rulerRaycast();
+    const ray = new THREE.Raycaster(new THREE.Vector3(2, 3, 5), new THREE.Vector3(0, 0, -1));
+    const hit = cast(ray, [mesh]);
+    assert.equal(hit.object, mesh);
+    assert.ok(hit.point.distanceTo(ray.intersectObject(mesh)[0].point) < 1e-7);
+    ray.far = hit.distance - .00005;
+    assert.equal(cast(ray, [mesh]), null);
+});
 
 test('overview depth buffer separates a 10 micron mask and contains the tilted assembly', () => {
     const bounds = new THREE.Box3(new THREE.Vector3(-54, -84, -4), new THREE.Vector3(54, 84, 12));

@@ -47,6 +47,9 @@ public sealed class SvgRenderContext : IRenderContext
 
     private static string Fmt(double v) => v.ToString("G", CultureInfo.InvariantCulture);
 
+    /// <summary>Record the physical scale of the original SVG viewBox for measurement tools.</summary>
+    public void SetUnitsPerMillimeter(double scale) => _root.SetAttributeValue("data-units-per-mm", Fmt(scale));
+
     /// <summary>Paint the positive (white) parts of monochrome artwork, retaining transparent knockouts.</summary>
     public void ColorizeCoverage(uint color)
     {

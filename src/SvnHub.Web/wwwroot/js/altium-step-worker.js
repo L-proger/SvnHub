@@ -8,7 +8,7 @@ function renderingStyles(text) {
     const styles = new Map();
     if (!/SURFACE_STYLE_RENDERING_WITH_PROPERTIES/i.test(text)) return styles;
     const entities = new Map();
-    const records = /#(\d+)\s*=\s*(COLOUR_RGB|SURFACE_STYLE_RENDERING_WITH_PROPERTIES|SURFACE_STYLE_REFLECTANCE_AMBIENT_DIFFUSE_SPECULAR|SURFACE_STYLE_TRANSPARENT)\s*\(([^;]*)\)\s*;/gi;
+    const records = /#(\d+)\s*=\s*(COLOUR_RGB|SURFACE_STYLE_RENDERING_WITH_PROPERTIES|SURFACE_STYLE_REFLECTANCE_AMBIENT(?:_DIFFUSE(?:_SPECULAR)?)?|SURFACE_STYLE_TRANSPARENT)\s*\(([^;]*)\)\s*;/gi;
     for (const [, id, type, args] of text.matchAll(records)) entities.set(id, { type: type.toUpperCase(), args });
     function color(entity) {
         if (entity?.type !== 'COLOUR_RGB') return null;
@@ -26,8 +26,10 @@ function renderingStyles(text) {
                 const transparency = Number(property.args);
                 if (Number.isFinite(transparency)) style.opacity = 1 - transparency;
             }
-            if (property?.type === 'SURFACE_STYLE_REFLECTANCE_AMBIENT_DIFFUSE_SPECULAR') {
-                const [, , specular, exponent] = property.args.split(',').map(Number);
+            if (property?.type.startsWith('SURFACE_STYLE_REFLECTANCE_')) {
+                const [ambient, diffuse, specular, exponent] = property.args.split(',').map(Number);
+                if (Number.isFinite(ambient)) style.ambient = ambient;
+                if (Number.isFinite(diffuse)) style.diffuse = diffuse;
                 if (Number.isFinite(exponent) && exponent >= 0) style.roughness = (2 / (exponent + 2)) ** 0.25;
                 if (Number.isFinite(specular)) style.specular = specular;
                 const id = /#(\d+)\s*$/.exec(property.args)?.[1];

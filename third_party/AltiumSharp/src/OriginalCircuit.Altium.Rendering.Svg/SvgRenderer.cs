@@ -134,6 +134,7 @@ public sealed class SvgRenderer : IRenderer
         var transform = new CoordTransform { ScreenWidth = outW, ScreenHeight = outH, Scale = options.Scale };
         if (options.AutoZoom)
             transform.AutoZoom(bounds, margin);
+        ctx.SetUnitsPerMillimeter(transform.Scale * Coord.UnitsPerMm);
         var pixelsPerMil = transform.ScaleValue(Coord.FromMils(1));
         new PcbRealisticRenderer(transform, s, bgArgb)
         {
