@@ -234,31 +234,42 @@ internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
         return value == null ? null : Text(value).TrimEnd('\r', '\n');
     }
 
-    public IReadOnlyList<SvnHistoryEntry> History(string path, int limit)
+    public IReadOnlyList<SvnHistoryEntry> History(string path, int limit, Func<SvnHistoryEntry, HistoryDecision>? filter = null)
     {
-        using var scratch = new SvnPool(Pool);
+        using var first = new SvnPool(Pool);
+        using var second = new SvnPool(Pool);
+        var current = first;
+        var next = second;
         svn_fs_history_t* history;
-        Check(svn_fs_node_history2(&history, Root, scratch.Utf8(RepositoryPath(path)), scratch.Handle, scratch.Handle));
+        Check(svn_fs_node_history2(&history, Root, current.Utf8(RepositoryPath(path)), current.Handle, current.Handle));
         var rows = new List<SvnHistoryEntry>();
         var count = limit <= 0 ? 50 : Math.Min(limit, 500);
         while (rows.Count < count)
         {
             cancellation.ThrowIfCancellationRequested();
-            Check(svn_fs_history_prev2(&history, history, 1, scratch.Handle, scratch.Handle));
+            Check(svn_fs_history_prev2(&history, history, 1, next.Handle, next.Handle));
             if (history == null) break;
             sbyte* name;
             svn_opt_revision_value_t revision;
-            Check(svn_fs_history_location(&name, &revision.number, history, scratch.Handle));
-            rows.Add(new(revision.number, Text(name)));
+            Check(svn_fs_history_location(&name, &revision.number, history, next.Handle));
+            var entry = new SvnHistoryEntry(revision.number, Text(name));
+            var decision = filter?.Invoke(entry) ?? HistoryDecision.Include;
+            if (decision == HistoryDecision.Stop) break;
+            if (decision == HistoryDecision.Include) rows.Add(entry);
+            apr_pool_clear(current.Handle);
+            (current, next) = (next, current);
         }
         return rows;
     }
 
-    public IReadOnlyList<SvnChangedPath> ChangedPaths()
+    public IReadOnlyList<SvnChangedPath> ChangedPaths(long? revision = null)
     {
         using var scratch = new SvnPool(Pool);
         svn_fs_path_change_iterator_t* paths;
-        Check(svn_fs_paths_changed3(&paths, Root, scratch.Handle, scratch.Handle));
+        var tree = Root;
+        if (revision.HasValue && revision != Revision)
+            Check(svn_fs_revision_root(&tree, Fs, RevisionValue(revision.Value).number, scratch.Handle));
+        Check(svn_fs_paths_changed3(&paths, tree, scratch.Handle, scratch.Handle));
         var changes = new List<SvnChangedPath>();
         while (true)
         {

@@ -9,17 +9,19 @@ public interface ISvnRevisionReader : IDisposable
     long YoungestRevision { get; }
     SvnTreeEntry? GetEntry(string path);
     string? PathAtRevision(string path, long revision);
-    IReadOnlyList<SvnHistoryEntry> History(string path, int limit);
+    IReadOnlyList<SvnHistoryEntry> History(string path, int limit, Func<SvnHistoryEntry, HistoryDecision>? filter = null);
     long LastChangedRevision(string path);
     SvnRevisionInfo Info(long revision);
     IReadOnlyList<SvnProperty> Properties(string path);
-    IReadOnlyList<SvnChangedPath> ChangedPaths();
+    IReadOnlyList<SvnChangedPath> ChangedPaths(long? revision = null);
     IReadOnlyList<SvnTreeEntry> ListTree(string path, bool recursive, bool includeSizes);
     IReadOnlyList<SvnTreeDifference> CompareFolders(string beforePath, long beforeRevision, string afterPath, Func<string, bool> canRead);
     byte[] ReadFile(string path, int maxBytes, BinaryPrefixFilter? filter = null);
 }
 
 public sealed record SvnRevisionInfo(DateTimeOffset Date, string Log, string Author);
+
+public enum HistoryDecision { Include, Skip, Stop }
 
 public enum SvnTreeChange { Added, Deleted, Modified, Replaced }
 

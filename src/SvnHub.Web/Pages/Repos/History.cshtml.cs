@@ -70,7 +70,7 @@ public sealed class HistoryModel : PageModel
             Revision = ResolveRevision(rev, HeadRevision);
             IsDirectory = await DetectIsDirectoryAsync(repo.LocalPath, Path, Revision, cancellationToken);
             using var reader = _svnlook.OpenRevision(repo.LocalPath, Revision, cancellationToken);
-            var history = reader.History(Path, Limit);
+            var history = reader.VisibleHistory(Path, Limit, repo.Id, permissions);
 
             if (history.Count == 0)
             {
@@ -107,7 +107,7 @@ public sealed class HistoryModel : PageModel
                 }
             }
 
-            Rows = history.Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read).Select(LoadOne).ToArray();
+            Rows = history.Select(LoadOne).ToArray();
         }
         catch (Exception ex)
         {

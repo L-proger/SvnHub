@@ -30,17 +30,18 @@ public sealed partial class SvnHubMcpTools
         AccessService access,
         IHttpContextAccessor httpContextAccessor)
     {
-        var userId = GetCurrentUserId(httpContextAccessor);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
 
         return repositories.List()
-            .Where(r => access.GetAccess(userId, r.Id, "/") >= AccessLevel.Read)
-            .Select(r => new McpRepositoryInfo(
-                r.Name,
-                r.CreatedAt,
-                SvnHub.App.Support.RepositoryLabels.Normalize(r.Labels),
-                access.GetAccess(userId, r.Id, "/").ToString(),
-                r.IncludeInheritedContentGrants,
-                r.IncludeInheritedManagementGrants))
+            .Select(r => (Repository: r, RootAccess: permissions.GetAccess(r.Id, "/")))
+            .Where(item => item.RootAccess >= AccessLevel.Read)
+            .Select(item => new McpRepositoryInfo(
+                item.Repository.Name,
+                item.Repository.CreatedAt,
+                SvnHub.App.Support.RepositoryLabels.Normalize(item.Repository.Labels),
+                item.RootAccess.ToString(),
+                item.Repository.IncludeInheritedContentGrants,
+                item.Repository.IncludeInheritedManagementGrants))
             .ToArray();
     }
 
@@ -50,31 +51,30 @@ public sealed partial class SvnHubMcpTools
         Destructive = false,
         OpenWorld = false)]
     [Description("List one repository directory at a revision, filtered by SvnHub read permissions. Omit revision or pass 0 for HEAD.")]
-    public static async Task<McpTreeResult> ListTreeAsync(
+    public static McpTreeResult ListTree(
         [Description("Repository name.")] string repoName,
-        [Description("Repository path. Use / for root.")] string? path,
-        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision,
         RepositoryService repositories,
         AccessService access,
         ISvnLookClient svnlook,
         IHttpContextAccessor httpContextAccessor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Repository path. Use / for root.")] string? path = null,
+        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision = null)
     {
-        var userId = GetCurrentUserId(httpContextAccessor);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
-        var normalizedPath = NormalizePath(path);
-        RequireRead(access, userId, repo, normalizedPath);
+        var normalizedPath = RepositoryPath.Normalize(path);
+        RequireRead(permissions, repo, normalizedPath);
 
-        var head = await svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
-        var effectiveRevision = ResolveRevision(revision, head);
-        var entries = await svnlook.ListTreeAsync(repo.LocalPath, normalizedPath, effectiveRevision, cancellationToken);
+        using var reader = svnlook.OpenRevision(repo.LocalPath, revision is 0 ? null : revision, cancellationToken);
+        var entries = reader.ListTree(normalizedPath, recursive: false, includeSizes: false);
 
         var rows = entries
-            .Where(e => access.GetAccess(userId, repo.Id, e.Path) >= AccessLevel.Read)
+            .Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read)
             .Select(e => new McpTreeEntry(e.Name, e.Path, e.IsDirectory))
             .ToArray();
 
-        return new McpTreeResult(repo.Name, normalizedPath, effectiveRevision, rows);
+        return new McpTreeResult(repo.Name, normalizedPath, reader.Revision, rows);
     }
 
     [McpServerTool(
@@ -83,31 +83,30 @@ public sealed partial class SvnHubMcpTools
         Destructive = false,
         OpenWorld = false)]
     [Description("Read a text file from a repository. Binary and oversized files return metadata without contents. Omit revision or pass 0 for HEAD.")]
-    public static async Task<McpFileReadResult> ReadFileAsync(
+    public static McpFileReadResult ReadFile(
         [Description("Repository name.")] string repoName,
         [Description("File path inside the repository.")] string path,
-        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision,
-        [Description("Maximum characters to return. Defaults to 200000 and caps at 1000000.")] int? maxChars,
         RepositoryService repositories,
         AccessService access,
         ISvnLookClient svnlook,
         SvnHubOptions options,
         IHttpContextAccessor httpContextAccessor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision = null,
+        [Description("Maximum characters to return. Defaults to 200000 and caps at 1000000.")] int? maxChars = null)
     {
-        var userId = GetCurrentUserId(httpContextAccessor);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
-        var normalizedPath = NormalizePath(path);
+        var normalizedPath = RepositoryPath.Normalize(path);
         if (normalizedPath == "/")
         {
             throw new InvalidOperationException("File path is required.");
         }
 
-        RequireRead(access, userId, repo, normalizedPath);
+        RequireRead(permissions, repo, normalizedPath);
 
-        var head = await svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
-        var effectiveRevision = ResolveRevision(revision, head);
-        var fileSize = await svnlook.GetFileSizeAsync(repo.LocalPath, normalizedPath, effectiveRevision, cancellationToken);
+        using var reader = svnlook.OpenRevision(repo.LocalPath, revision is 0 ? null : revision, cancellationToken);
+        var fileSize = reader.GetEntry(normalizedPath)?.SizeBytes ?? throw new InvalidOperationException("File not found.");
         var maxPreviewBytes = options.GetEffectiveMaxPreviewBytes();
         var language = RepositoryFileClassifier.GuessLanguage(normalizedPath);
 
@@ -116,46 +115,40 @@ public sealed partial class SvnHubMcpTools
             return McpFileReadResult.NoPreview(
                 repo.Name,
                 normalizedPath,
-                effectiveRevision,
+                reader.Revision,
                 fileSize,
                 language,
                 $"File is larger than MaxPreviewBytes ({fileSize} > {maxPreviewBytes}).");
         }
 
-        var sniffBytes = await svnlook.CatPrefixBytesAsync(
-            repo.LocalPath,
-            normalizedPath,
-            effectiveRevision,
-            RepositoryFileClassifier.SniffByteCount,
-            cancellationToken);
+        var charLimit = Math.Clamp(maxChars ?? DefaultMaxFileChars, 1, MaxFileChars);
+        // UTF-8 needs at most three bytes per UTF-16 code unit, plus a possible BOM.
+        var byteLimit = Math.Max(RepositoryFileClassifier.SniffByteCount, 3 * (charLimit + 1) + 3);
+        var bytes = reader.ReadFile(normalizedPath, byteLimit,
+            new BinaryPrefixFilter(RepositoryFileClassifier.SniffByteCount, prefix => !RepositoryFileClassifier.LooksBinary(prefix.Span)));
 
-        if (RepositoryFileClassifier.LooksBinary(sniffBytes))
+        if (bytes.Length == 0 && fileSize > 0)
         {
             return McpFileReadResult.NoPreview(
                 repo.Name,
                 normalizedPath,
-                effectiveRevision,
+                reader.Revision,
                 fileSize,
                 language,
                 "File appears to be binary.");
         }
 
-        var bytes = fileSize <= sniffBytes.Length
-            ? sniffBytes
-            : await svnlook.CatBytesAsync(repo.LocalPath, normalizedPath, effectiveRevision, cancellationToken);
-
         var content = RepositoryFileClassifier.DecodeText(bytes);
-        var charLimit = Math.Clamp(maxChars ?? DefaultMaxFileChars, 1, MaxFileChars);
         var truncated = content.Length > charLimit;
         if (truncated)
         {
-            content = content[..charLimit];
+            content = content[..(char.IsHighSurrogate(content[charLimit - 1]) ? charLimit - 1 : charLimit)];
         }
 
         return new McpFileReadResult(
             repo.Name,
             normalizedPath,
-            effectiveRevision,
+            reader.Revision,
             fileSize,
             language,
             PreviewAvailable: true,
@@ -170,24 +163,24 @@ public sealed partial class SvnHubMcpTools
         Destructive = false,
         OpenWorld = false)]
     [Description("Get recent SVN history for a repository path.")]
-    public static Task<IReadOnlyList<McpHistoryEntry>> GetHistoryAsync(
+    public static IReadOnlyList<McpHistoryEntry> GetHistory(
         [Description("Repository name.")] string repoName,
-        [Description("Repository path. Use / for root.")] string? path,
-        [Description("Maximum history entries. Defaults to 50 and caps at 100.")] int? limit,
         RepositoryService repositories,
         AccessService access,
         ISvnLookClient svnlook,
         IHttpContextAccessor httpContextAccessor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Repository path. Use / for root.")] string? path = null,
+        [Description("Maximum history entries. Defaults to 50 and caps at 100.")] int? limit = null)
     {
-        var userId = GetCurrentUserId(httpContextAccessor);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
-        var normalizedPath = NormalizePath(path);
-        RequireRead(access, userId, repo, normalizedPath);
+        var normalizedPath = RepositoryPath.Normalize(path);
+        RequireRead(permissions, repo, normalizedPath);
 
         using var reader = svnlook.OpenRevision(repo.LocalPath, null, cancellationToken);
         var take = Math.Clamp(limit ?? 50, 1, 100);
-        var history = reader.History(normalizedPath, take);
+        var history = reader.VisibleHistory(normalizedPath, take, repo.Id, permissions);
 
         var rows = new List<McpHistoryEntry>(history.Count);
         foreach (var entry in history)
@@ -211,7 +204,7 @@ public sealed partial class SvnHubMcpTools
             rows.Add(new McpHistoryEntry(entry.Revision, entry.Path, date, author, message));
         }
 
-        return Task.FromResult<IReadOnlyList<McpHistoryEntry>>(rows);
+        return rows;
     }
 
     [McpServerTool(
@@ -223,23 +216,23 @@ public sealed partial class SvnHubMcpTools
     public static async Task<McpDiffResult> GetDiffAsync(
         [Description("Repository name.")] string repoName,
         [Description("Revision to diff.")] long revision,
-        [Description("Repository path. Use / for the whole revision.")] string? path,
-        [Description("Maximum characters to return. Defaults to 200000 and caps at 2097152.")] int? maxChars,
         RepositoryService repositories,
         AccessService access,
         ISvnLookClient svnlook,
         IHttpContextAccessor httpContextAccessor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Repository path. Use / for the whole revision.")] string? path = null,
+        [Description("Maximum characters to return. Defaults to 200000 and caps at 2097152.")] int? maxChars = null)
     {
         if (revision <= 0)
         {
             throw new InvalidOperationException("Revision must be positive.");
         }
 
-        var userId = GetCurrentUserId(httpContextAccessor);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
-        var normalizedPath = NormalizePath(path);
-        if (!access.CreateEvaluationContext(userId).CanReadSubtree(repo.Id, normalizedPath))
+        var normalizedPath = RepositoryPath.Normalize(path);
+        if (!permissions.CanReadSubtree(repo.Id, normalizedPath))
             throw new UnauthorizedAccessException("Read access denied.");
 
         var head = await svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
@@ -248,15 +241,9 @@ public sealed partial class SvnHubMcpTools
             throw new InvalidOperationException($"Revision r{revision} is newer than HEAD r{head}.");
         }
 
-        var diff = await svnlook.GetDiffAsync(repo.LocalPath, normalizedPath, revision, cancellationToken);
         var charLimit = Math.Clamp(maxChars ?? DefaultMaxDiffChars, 1, MaxDiffChars);
-        var truncated = diff.Length > charLimit;
-        if (truncated)
-        {
-            diff = diff[..charLimit];
-        }
-
-        return new McpDiffResult(repo.Name, normalizedPath, revision, diff, truncated);
+        var diff = await svnlook.GetDiffAsync(repo.LocalPath, normalizedPath, revision, charLimit, cancellationToken);
+        return new McpDiffResult(repo.Name, normalizedPath, revision, diff.Text, diff.Truncated);
     }
 
     private static Guid GetCurrentUserId(IHttpContextAccessor httpContextAccessor)
@@ -282,58 +269,12 @@ public sealed partial class SvnHubMcpTools
         return repo;
     }
 
-    private static void RequireRead(AccessService access, Guid userId, Repository repository, string path)
+    private static void RequireRead(RepositoryAccessEvaluator.EvaluationContext permissions, Repository repository, string path)
     {
-        if (access.GetAccess(userId, repository.Id, path) < AccessLevel.Read)
+        if (permissions.GetAccess(repository.Id, path) < AccessLevel.Read)
         {
             throw new UnauthorizedAccessException("Read access denied.");
         }
-    }
-
-    private static long ResolveRevision(long? requested, long head)
-    {
-        if (requested is null or 0)
-        {
-            return head;
-        }
-
-        if (requested.Value <= 0 || requested.Value > head)
-        {
-            throw new InvalidOperationException($"Invalid revision: r{requested.Value}.");
-        }
-
-        return requested.Value;
-    }
-
-    private static string NormalizePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return "/";
-        }
-
-        var p = path.Trim();
-        if (!p.StartsWith('/'))
-        {
-            p = "/" + p;
-        }
-
-        while (p.Contains("//", StringComparison.Ordinal))
-        {
-            p = p.Replace("//", "/", StringComparison.Ordinal);
-        }
-
-        if (p.Length > 1 && p.EndsWith('/'))
-        {
-            p = p.TrimEnd('/');
-        }
-
-        if (p.Contains("/../", StringComparison.Ordinal) || p.EndsWith("/..", StringComparison.Ordinal) || p == "/..")
-        {
-            return "/";
-        }
-
-        return p;
     }
 
     private static string? NullIfWhiteSpace(string? value) =>

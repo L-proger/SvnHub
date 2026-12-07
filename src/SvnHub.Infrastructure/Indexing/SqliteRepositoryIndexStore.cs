@@ -7,7 +7,7 @@ using SvnHub.Domain;
 
 namespace SvnHub.Infrastructure.Indexing;
 
-public sealed class SqliteRepositoryIndexStore : IRepositoryIndexStore
+public sealed partial class SqliteRepositoryIndexStore : IRepositoryIndexStore
 {
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private readonly string _databasePath;
@@ -26,241 +26,6 @@ public sealed class SqliteRepositoryIndexStore : IRepositoryIndexStore
     }
 
     public string DatabasePath => _databasePath;
-
-    public async Task<IReadOnlyList<RepositoryIndexRepositoryHead>> ListRepositoryHeadsAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken);
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        var rows = new List<RepositoryIndexRepositoryHead>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select ir.repository_id,
-                   ir.repository_name,
-                   ir.youngest_revision,
-                   ir.indexed_revision,
-                   ir.head_tree_revision,
-                   ir.properties_revision,
-                   ir.externals_revision,
-                   ir.last_success_at,
-                   ir.last_error,
-                   ir.is_missing,
-                   r.author,
-                   r.date,
-                   r.message
-              from index_repositories ir
-              left join revisions r
-                on r.repository_id = ir.repository_id
-               and r.revision = ir.indexed_revision
-             order by lower(ir.repository_name) asc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new RepositoryIndexRepositoryHead(
-                ParseGuid(reader.GetString(0)),
-                reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetInt64(3),
-                reader.GetInt64(4),
-                reader.GetInt64(5),
-                reader.GetInt64(6),
-                ReadOptionalDate(reader, 7),
-                reader.IsDBNull(8) ? null : reader.GetString(8),
-                reader.GetInt64(9) != 0,
-                reader.IsDBNull(10) ? null : reader.GetString(10),
-                ReadOptionalDate(reader, 11),
-                reader.IsDBNull(12) ? null : reader.GetString(12)));
-        }
-
-        return rows;
-    }
-
-    public async Task<IReadOnlyList<RepositoryIndexCommit>> ListCommitsAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken);
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        var changedPaths = await ReadChangedPathsByRevisionAsync(connection, cancellationToken);
-        var rows = new List<RepositoryIndexCommit>();
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select ir.repository_id,
-                   ir.repository_name,
-                   ir.youngest_revision,
-                   ir.indexed_revision,
-                   r.revision,
-                   r.author,
-                   r.date,
-                   r.message
-              from revisions r
-              join index_repositories ir on ir.repository_id = r.repository_id
-             order by lower(ir.repository_name) asc, r.revision desc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var repositoryId = ParseGuid(reader.GetString(0));
-            var revision = reader.GetInt64(4);
-            changedPaths.TryGetValue((repositoryId, revision), out var revisionChangedPaths);
-
-            rows.Add(new RepositoryIndexCommit(
-                repositoryId,
-                reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetInt64(3),
-                revision,
-                reader.IsDBNull(5) ? null : reader.GetString(5),
-                ReadRequiredDate(reader, 6),
-                reader.IsDBNull(7) ? null : reader.GetString(7),
-                revisionChangedPaths ?? []));
-        }
-
-        return rows;
-    }
-
-    public async Task<IReadOnlyList<RepositoryIndexChangedPath>> ListChangedPathsAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken);
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        var rows = new List<RepositoryIndexChangedPath>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select ir.repository_id,
-                   ir.repository_name,
-                   ir.youngest_revision,
-                   ir.indexed_revision,
-                   r.revision,
-                   r.author,
-                   r.date,
-                   r.message,
-                   cp.action,
-                   cp.path
-              from changed_paths cp
-              join revisions r
-                on r.repository_id = cp.repository_id
-               and r.revision = cp.revision
-              join index_repositories ir on ir.repository_id = cp.repository_id
-             order by lower(ir.repository_name) asc, r.revision desc, cp.ordinal asc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new RepositoryIndexChangedPath(
-                ParseGuid(reader.GetString(0)),
-                reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetInt64(3),
-                reader.GetInt64(4),
-                reader.IsDBNull(5) ? null : reader.GetString(5),
-                ReadRequiredDate(reader, 6),
-                reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.GetString(8),
-                reader.GetString(9)));
-        }
-
-        return rows;
-    }
-
-    public async Task<IReadOnlyList<RepositoryIndexTreeEntry>> ListHeadTreeEntriesAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken);
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        var rows = new List<RepositoryIndexTreeEntry>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select ir.repository_id,
-                   ir.repository_name,
-                   ir.youngest_revision,
-                   ir.indexed_revision,
-                   ir.head_tree_revision,
-                   hte.path,
-                   hte.name,
-                   hte.extension,
-                   hte.is_directory
-              from head_tree_entries hte
-              join index_repositories ir on ir.repository_id = hte.repository_id
-             order by lower(ir.repository_name) asc, hte.path asc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new RepositoryIndexTreeEntry(
-                ParseGuid(reader.GetString(0)),
-                reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetInt64(3),
-                reader.GetInt64(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.GetInt64(8) != 0));
-        }
-
-        return rows;
-    }
-
-    public async Task<IReadOnlyList<RepositoryIndexProperty>> ListHeadPropertiesAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken);
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        var rows = new List<RepositoryIndexProperty>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select ir.repository_id,
-                   ir.repository_name,
-                   ir.youngest_revision,
-                   ir.indexed_revision,
-                   ir.properties_revision,
-                   hp.path,
-                   hp.node_kind,
-                   hp.property_name,
-                   hp.property_value
-              from head_properties hp
-              join index_repositories ir on ir.repository_id = hp.repository_id
-             order by lower(ir.repository_name) asc, hp.path asc, hp.property_name asc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new RepositoryIndexProperty(
-                ParseGuid(reader.GetString(0)),
-                reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetInt64(3),
-                reader.GetInt64(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.GetString(7),
-                reader.GetString(8)));
-        }
-
-        return rows;
-    }
 
     public async Task<IReadOnlyList<RepositoryIndexExternal>> ListHeadExternalsAsync(
         CancellationToken cancellationToken = default)
@@ -1201,9 +966,12 @@ public sealed class SqliteRepositoryIndexStore : IRepositoryIndexStore
                 create index if not exists ix_revisions_date on revisions(date);
                 create index if not exists ix_changed_paths_path on changed_paths(path);
                 create index if not exists ix_changed_paths_action on changed_paths(action);
-                create index if not exists ix_head_tree_entries_name on head_tree_entries(name);
-                create index if not exists ix_head_tree_entries_path on head_tree_entries(path);
-                create index if not exists ix_head_tree_entries_extension on head_tree_entries(extension);
+                create index if not exists ix_tree_repo_name on head_tree_entries(repository_id, name collate index_text);
+                create index if not exists ix_tree_repo_path on head_tree_entries(repository_id, path collate index_text);
+                create index if not exists ix_tree_repo_extension on head_tree_entries(repository_id, extension collate index_text);
+                drop index if exists ix_head_tree_entries_name;
+                drop index if exists ix_head_tree_entries_path;
+                drop index if exists ix_head_tree_entries_extension;
                 create index if not exists ix_head_properties_name on head_properties(property_name);
                 create index if not exists ix_head_properties_path on head_properties(path);
                 create index if not exists ix_head_properties_node_kind on head_properties(node_kind);
@@ -1289,36 +1057,11 @@ public sealed class SqliteRepositoryIndexStore : IRepositoryIndexStore
             Cache = SqliteCacheMode.Shared,
             ForeignKeys = true,
         };
-        return new SqliteConnection(builder.ToString());
+        var connection = new SqliteConnection(builder.ToString());
+        connection.CreateCollation("index_text", StringComparer.OrdinalIgnoreCase.Compare);
+        return connection;
     }
 
-    private static async Task<Dictionary<(Guid RepositoryId, long Revision), List<SvnChangedPath>>> ReadChangedPathsByRevisionAsync(
-        SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        var result = new Dictionary<(Guid RepositoryId, long Revision), List<SvnChangedPath>>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            select repository_id, revision, action, path
-              from changed_paths
-             order by repository_id asc, revision desc, ordinal asc;
-            """;
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var key = (ParseGuid(reader.GetString(0)), reader.GetInt64(1));
-            if (!result.TryGetValue(key, out var rows))
-            {
-                rows = [];
-                result[key] = rows;
-            }
-
-            rows.Add(new SvnChangedPath(reader.GetString(2), reader.GetString(3)));
-        }
-
-        return result;
-    }
 
     private static async Task<IndexStatistics> ReadStatisticsAsync(
         SqliteConnection connection,

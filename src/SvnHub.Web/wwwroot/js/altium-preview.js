@@ -35,6 +35,9 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     let svg = null;
+    let svgSide;
+    let mode = '2d';
+    let side = 'top';
     let ruler;
     let viewport;
     let layers;
@@ -136,8 +139,10 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         svg.style.display = 'block';
         svg.style.pointerEvents = 'all';
         viewport = { width, height };
+        svgSide = new URL(previewDocument.URL).searchParams.get('side') === 'bottom' ? 'bottom' : 'top';
+        orientRoutingSvg();
         ruler?.attachSvg(svg);
-        layers?.showSvg(svg, frame.dataset.boardSide, viewport);
+        layers?.showSvg(svg, svgSide, viewport);
         resetView();
 
         previewDocument.addEventListener('wheel', (event) => {
@@ -188,7 +193,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         message.textContent = 'Loading layers…';
         loadingLayers = import(new URL('altium-board-layers.js', moduleUrl)).then(async ({ boardLayers }) => {
             layers = await boardLayers(root, stage.dataset.altiumUrl, state => boardControls?.setLayers(state));
-            layers.showSvg(svg, frame.dataset.boardSide, viewport);
+            layers.showSvg(svg, svgSide, viewport);
             return layers;
         }).catch(error => {
             message.textContent = 'Could not load layers. ' + error.message;
@@ -197,8 +202,6 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         return loadingLayers;
     }
     layersButton?.addEventListener('shown.bs.dropdown', () => getLayers().catch(() => {}));
-    let mode = '2d';
-    let side = 'top';
     let view = null;
     let loading = null;
     const componentsToggle = root.querySelector('[data-altium-components]');
@@ -255,9 +258,22 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         }
     }
 
+    function orientRoutingSvg() {
+        if (!svg) return;
+        // Mirror the entire SVG viewport so artwork, picking and ruler projection
+        // share the same screen transform even when zoomed away from the centre.
+        svg.style.transform = mode === 'routing' && side !== svgSide ? 'scaleX(-1)' : '';
+    }
+
     function showSvg() {
-        const url = buttons.find(button => button.dataset.altiumSide === side)?.dataset.altiumUrl;
         frame.dataset.boardSide = side;
+        orientRoutingSvg();
+        if (mode === 'routing' && frame.getAttribute('src')) {
+            layers?.updateLabels();
+            ruler?.draw();
+            return;
+        }
+        const url = buttons.find(button => button.dataset.altiumSide === side)?.dataset.altiumUrl;
         if (url && frame.getAttribute('src') !== url) frame.src = url;
     }
 

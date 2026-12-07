@@ -107,10 +107,11 @@ public interface ISvnLookClient
         CancellationToken cancellationToken = default
     );
 
-    Task<string> GetDiffAsync(
+    Task<SvnDiff> GetDiffAsync(
         string repoLocalPath,
         string path,
         long revision,
+        int maxChars,
         CancellationToken cancellationToken = default
     );
 
@@ -120,3 +121,5 @@ public interface ISvnLookClient
         CancellationToken cancellationToken = default
     );
 }
+
+public sealed record SvnDiff(string Text, bool Truncated);

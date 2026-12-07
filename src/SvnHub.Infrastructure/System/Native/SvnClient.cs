@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using SvnFlux.Subversion.Interop;
+using SvnHub.App.System;
 using static SvnFlux.Subversion.Interop.libapr_1;
 using static SvnFlux.Subversion.Interop.libsvn_client_1;
 using static SvnFlux.Subversion.Interop.libsvn_subr_1;
@@ -97,17 +98,83 @@ internal sealed unsafe class SvnClient : IDisposable
             overwrite ? 1 : 0, 1, 0, svn_depth_t.svn_depth_infinity, null, context, pool.Handle));
     }
 
-    internal string Diff(string repository, string path, long revision)
+    internal SvnDiff Diff(string repository, string path, long revision, int maxChars)
     {
-        if (revision == 0) return "";
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxChars, 1);
+        if (revision == 0) return new("", false);
         var before = Revision(revision - 1);
         var after = Revision(revision);
         var target = pool.Utf8(LocalUrl(repository, path));
-        var output = svn_stringbuf_create_empty(pool.Handle);
-        var stream = svn_stream_from_stringbuf(output, pool.Handle);
-        Finish(svn_client_diff7(null, target, &before, target, &after, null, svn_depth_t.svn_depth_infinity,
-            0, 0, 0, 1, 0, 0, 0, 0, 1, pool.Utf8("UTF-8"), stream, svn_stream_empty(pool.Handle), null, context, pool.Handle));
-        return Encoding.UTF8.GetString((byte*)output->data, checked((int)output->len)).TrimEnd();
+        var output = new DiffOutput(maxChars);
+        var handle = GCHandle.Alloc(output);
+        try
+        {
+            var stream = svn_stream_create((void*)GCHandle.ToIntPtr(handle), pool.Handle);
+            svn_stream_set_write(stream, &WriteDiff);
+            var error = svn_client_diff7(null, target, &before, target, &after, null, svn_depth_t.svn_depth_infinity,
+                0, 0, 0, 1, 0, 0, 0, 0, 1, pool.Utf8("UTF-8"), stream, svn_stream_empty(pool.Handle), null, context, pool.Handle);
+            if (output.Failure != null)
+            {
+                if (error != null) svn_error_clear(error);
+                throw new IOException("Failed to collect SVN diff.", output.Failure);
+            }
+            if (output.Truncated && error != null && svn_error_find_cause(error, (int)svn_errno_t.SVN_ERR_CEASE_INVOCATION) != null)
+                svn_error_clear(error);
+            else
+                Finish(error);
+            cancellation.ThrowIfCancellationRequested();
+            return output.Result();
+        }
+        finally { handle.Free(); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static svn_error_t* WriteDiff(void* baton, sbyte* data, nuint* length)
+    {
+        var output = (DiffOutput)GCHandle.FromIntPtr((nint)baton).Target!;
+        try
+        {
+            output.Append(new ReadOnlySpan<byte>(data, checked((int)*length)), false);
+            return output.Truncated ? svn_error_create((int)svn_errno_t.SVN_ERR_CEASE_INVOCATION, null, null) : null;
+        }
+        catch (Exception ex)
+        {
+            output.Failure = ex;
+            return svn_error_create((int)svn_errno_t.SVN_ERR_STREAM_UNEXPECTED_EOF, null, null);
+        }
+    }
+
+    private sealed class DiffOutput(int limit)
+    {
+        private readonly Decoder decoder = Encoding.UTF8.GetDecoder();
+        private readonly StringBuilder text = new();
+        public bool Truncated { get; private set; }
+        public Exception? Failure { get; set; }
+
+        public void Append(ReadOnlySpan<byte> bytes, bool flush)
+        {
+            Span<char> buffer = stackalloc char[1024];
+            bool complete;
+            do
+            {
+                decoder.Convert(bytes, buffer, flush, out var consumed, out var written, out complete);
+                var take = Math.Min(written, limit - text.Length);
+                text.Append(buffer[..take]);
+                if (take < written)
+                {
+                    Truncated = true;
+                    return;
+                }
+                bytes = bytes[consumed..];
+            } while (!complete);
+        }
+
+        public SvnDiff Result()
+        {
+            if (!Truncated) Append([], true);
+            if (text.Length > 0 && char.IsHighSurrogate(text[^1])) text.Length--;
+            return new(text.ToString(), Truncated);
+        }
     }
 
     public void Dispose()

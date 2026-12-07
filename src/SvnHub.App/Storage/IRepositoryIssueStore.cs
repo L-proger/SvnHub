@@ -17,14 +17,14 @@ public sealed record IssueThread(IssueSummary Issue, string Body, int EditVersio
 
 public sealed record IssueList(IReadOnlyList<IssueSummary> Rows, int Open, int Closed, int Page, int Pages);
 
-public sealed record IssueListFilter(bool Closed, string Query, string Label = "", Guid? Assignee = null,
+public sealed record IssueListFilter(bool? Closed, string Query, string Label = "", Guid? Assignee = null,
     Guid? Author = null, string? MentionedUser = null);
 
 public interface IRepositoryIssueStore
 {
     int CountOpen(Guid repository);
     IssueList List(IReadOnlyCollection<Guid> repositories, IssueListFilter filter, int page);
-    IssueThread? Find(Guid repository, int number);
+    IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null);
     IssueFile? GetAttachment(Guid repository, int number, long attachmentId);
     int Create(Guid repository, Guid author, IssueDraft draft, IReadOnlyList<IssueFile> files);
     bool Edit(Guid repository, int number, int version, IssueDraft draft);

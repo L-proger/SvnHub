@@ -83,8 +83,9 @@ public sealed class DiffModel : PageModel
             Age = IndexModel.FormatUpdatedAgo(dt, DateTimeOffset.UtcNow);
             Message = CommitMessageFormatter.FirstLine(log, 160);
 
-            var diff = await _svnlook.GetDiffAsync(repo.LocalPath, Path, Revision, cancellationToken);
-            Diff = Cap(diff, 2 * 1024 * 1024);
+            var diff = await _svnlook.GetDiffAsync(repo.LocalPath, Path, Revision, 2 * 1024 * 1024, cancellationToken);
+            Diff = diff.Text;
+            IsTruncated = diff.Truncated;
         }
         catch (Exception ex)
         {
@@ -95,17 +96,6 @@ public sealed class DiffModel : PageModel
     }
 
     private static string Normalize(string? path) => RepositoryPath.Normalize(path);
-
-    private string Cap(string diff, int maxChars)
-    {
-        if (diff.Length <= maxChars)
-        {
-            return diff;
-        }
-
-        IsTruncated = true;
-        return diff[..maxChars];
-    }
 
     private async Task<bool> DetectIsDirectoryAsync(string repoLocalPath, string path, long revision, CancellationToken cancellationToken)
     {

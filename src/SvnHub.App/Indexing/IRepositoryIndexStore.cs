@@ -1,3 +1,4 @@
+using SvnHub.App.Services;
 using SvnHub.App.System;
 using SvnHub.Domain;
 
@@ -9,20 +10,9 @@ public interface IRepositoryIndexStore
 
     Task<RepositoryIndexStoreStatus> GetStatusAsync(CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<RepositoryIndexRepositoryHead>> ListRepositoryHeadsAsync(
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<RepositoryIndexCommit>> ListCommitsAsync(
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<RepositoryIndexChangedPath>> ListChangedPathsAsync(
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<RepositoryIndexTreeEntry>> ListHeadTreeEntriesAsync(
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<RepositoryIndexProperty>> ListHeadPropertiesAsync(
-        CancellationToken cancellationToken = default);
+    Task<RepositoryIndexPage> QueryPageAsync(string source, RepositoryIndexQueryRequest query,
+        IReadOnlyList<Repository> repositories, IReadOnlyList<Repository> readableRepositories,
+        RepositoryAccessEvaluator.EvaluationContext access, int offset, int limit, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<RepositoryIndexExternal>> ListHeadExternalsAsync(
         CancellationToken cancellationToken = default);
@@ -119,67 +109,9 @@ public sealed record RepositoryIndexStoreStatus(
     DateTimeOffset? LastSuccessAt,
     IReadOnlyList<RepositoryIndexRepositoryState> Repositories);
 
-public sealed record RepositoryIndexRepositoryHead(
-    Guid RepositoryId,
-    string RepositoryName,
-    long YoungestRevision,
-    long IndexedRevision,
-    long HeadTreeRevision,
-    long PropertiesRevision,
-    long ExternalsRevision,
-    DateTimeOffset? LastSuccessAt,
-    string? LastError,
-    bool IsMissing,
-    string? Author,
-    DateTimeOffset? Date,
-    string? Message);
-
-public sealed record RepositoryIndexCommit(
-    Guid RepositoryId,
-    string RepositoryName,
-    long YoungestRevision,
-    long IndexedRevision,
-    long Revision,
-    string? Author,
-    DateTimeOffset Date,
-    string? Message,
-    IReadOnlyList<SvnChangedPath> ChangedPaths);
-
-public sealed record RepositoryIndexChangedPath(
-    Guid RepositoryId,
-    string RepositoryName,
-    long YoungestRevision,
-    long IndexedRevision,
-    long Revision,
-    string? Author,
-    DateTimeOffset Date,
-    string? Message,
-    string Action,
-    string Path);
-
-public sealed record RepositoryIndexTreeEntry(
-    Guid RepositoryId,
-    string RepositoryName,
-    long YoungestRevision,
-    long IndexedRevision,
-    long HeadTreeRevision,
-    string Path,
-    string Name,
-    string? Extension,
-    bool IsDirectory);
+public sealed record RepositoryIndexPage(int Total, IReadOnlyList<Dictionary<string, object?>> Rows);
 
 public sealed record RepositoryIndexPropertyDefinition(
-    string Path,
-    string NodeKind,
-    string Name,
-    string Value);
-
-public sealed record RepositoryIndexProperty(
-    Guid RepositoryId,
-    string RepositoryName,
-    long YoungestRevision,
-    long IndexedRevision,
-    long PropertiesRevision,
     string Path,
     string NodeKind,
     string Name,

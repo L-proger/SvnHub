@@ -72,10 +72,10 @@ public sealed class SvnLookClient : ISvnLookClient
     public Task<IReadOnlyList<SvnHistoryEntry>> GetHistoryAsync(string repoLocalPath, string path, long revision, int limit, CancellationToken cancellationToken = default)
         => Read(repoLocalPath, revision, cancellationToken, r => r.History(path, limit));
 
-    public Task<string> GetDiffAsync(string repoLocalPath, string path, long revision, CancellationToken cancellationToken = default)
+    public Task<SvnDiff> GetDiffAsync(string repoLocalPath, string path, long revision, int maxChars, CancellationToken cancellationToken = default)
     {
         using var client = new SvnClient(cancellationToken);
-        return Task.FromResult(client.Diff(repoLocalPath, path, revision));
+        return Task.FromResult(client.Diff(repoLocalPath, path, revision, maxChars));
     }
 
     public Task<IReadOnlyList<SvnChangedPath>> GetChangedPathsAsync(string repoLocalPath, long revision, CancellationToken cancellationToken = default)

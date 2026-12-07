@@ -1,6 +1,5 @@
-using System.Globalization;
 using SvnHub.App.Indexing;
-using SvnHub.App.Support;
+using SvnHub.App.Storage;
 using SvnHub.Domain;
 
 namespace SvnHub.App.Services;
@@ -11,19 +10,16 @@ public sealed class RepositoryIndexQueryService
     private const int MaxQueryLimit = 1_000;
 
     private readonly IRepositoryIndexStore _store;
-    private readonly RepositoryService _repositories;
-    private readonly AccessService _access;
+    private readonly IPortalStore _portal;
     private readonly RepositoryExternalTargetIndexService _externalTargets;
 
     public RepositoryIndexQueryService(
         IRepositoryIndexStore store,
-        RepositoryService repositories,
-        AccessService access,
+        IPortalStore portal,
         RepositoryExternalTargetIndexService externalTargets)
     {
         _store = store;
-        _repositories = repositories;
-        _access = access;
+        _portal = portal;
         _externalTargets = externalTargets;
     }
 
@@ -56,15 +52,15 @@ public sealed class RepositoryIndexQueryService
             return QueryError(query.From, ex.Message);
         }
 
-        var access = _access.CreateEvaluationContext(userId);
-        var allRepositories = _repositories.List()
+        var snapshot = _portal.Read();
+        var access = RepositoryAccessEvaluator.CreateContext(snapshot, userId);
+        var allRepositories = snapshot.Repositories
             .Where(r => access.GetAccess(r.Id, "/") >= AccessLevel.Read)
             .ToArray();
 
         var visibleRepositories = FilterRepositoriesForQuery(allRepositories, query.Scan)
             .ToArray();
-        var repositoryById = visibleRepositories.ToDictionary(r => r.Id);
-        var visibleRepositoryIds = repositoryById.Keys.ToHashSet();
+        var visibleRepositoryIds = visibleRepositories.Select(r => r.Id).ToHashSet();
 
         var status = await _store.GetStatusAsync(cancellationToken);
         var indexInfo = BuildIndexInfo(status, visibleRepositoryIds, from);
@@ -97,394 +93,42 @@ public sealed class RepositoryIndexQueryService
             warnings.Add("Some visible repositories have indexing errors; check Admin / Settings / Index status.");
         }
 
-        var rows = from switch
-        {
-            "repositories" => await BuildRepositoryRowsAsync(repositoryById, access, cancellationToken),
-            "commits" => await BuildCommitRowsAsync(repositoryById, access, cancellationToken),
-            "changedpaths" => await BuildChangedPathRowsAsync(repositoryById, access, cancellationToken),
-            "tree" => await BuildTreeRowsAsync(repositoryById, access, cancellationToken),
-            "properties" => await BuildPropertyRowsAsync(repositoryById, access, cancellationToken),
-            "externals" => await BuildExternalRowsAsync(
-                repositoryById,
-                query.Where,
-                access,
-                cancellationToken),
-            _ => throw new InvalidOperationException("Unsupported query source."),
-        };
-
-        var scannedRows = rows.Count;
-        var matchedRows = rows
-            .Where(row => MatchesAllConditions(row, query.Where))
-            .ToList();
-
-        if (query.GroupBy.Count > 0)
-        {
-            matchedRows = GroupRows(matchedRows, query.GroupBy);
-        }
-
-        matchedRows = OrderRows(matchedRows, query.OrderBy);
+        if (from == "externals" && visibleRepositories.Length > 0)
+            await _externalTargets.EnsureCurrentAsync(cancellationToken);
 
         var limit = Math.Clamp(query.Limit ?? DefaultQueryLimit, 1, MaxQueryLimit);
-        var offset = Math.Clamp(query.Offset ?? 0, 0, int.MaxValue);
+        var offset = Math.Max(query.Offset ?? 0, 0);
+        if (query.Select.Count == 0)
+            query.Select = [.. GetDefaultSelect(from, query.GroupBy.Count > 0)];
+        RepositoryIndexPage page;
+        try
+        {
+            page = await _store.QueryPageAsync(from, query, visibleRepositories, allRepositories, access,
+                offset, limit, cancellationToken);
+        }
+        catch (ArgumentException ex)
+        {
+            return QueryError(from, ex.Message);
+        }
         var nextOffset = (long)offset + limit;
-        var truncated = matchedRows.Count > nextOffset;
+        var truncated = page.Total > nextOffset;
         if (truncated)
         {
             warnings.Add(
-                $"Result page is truncated: returned rows {offset + 1}-{Math.Min(nextOffset, matchedRows.Count)} of {matchedRows.Count}. " +
+                $"Result page is truncated: returned rows {offset + 1}-{Math.Min(nextOffset, page.Total)} of {page.Total}. " +
                 $"Request the next page with offset={nextOffset} and limit up to {MaxQueryLimit}.");
         }
-
-        var selectedRows = matchedRows
-            .Skip(offset)
-            .Take(limit)
-            .Select(row => SelectRow(row, query.Select, from, query.GroupBy.Count > 0))
-            .ToArray();
 
         return new RepositoryIndexQueryResult(
             DisplaySource(from),
             visibleRepositories.Length,
-            scannedRows,
-            matchedRows.Count,
+            page.Total,
             truncated,
             offset,
             limit,
             indexInfo,
             warnings,
-            selectedRows);
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildRepositoryRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        var heads = await _store.ListRepositoryHeadsAsync(cancellationToken);
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var head in heads)
-        {
-            if (!visibleRepositories.TryGetValue(head.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                head.YoungestRevision,
-                head.IndexedRevision,
-                head.HeadTreeRevision,
-                head.PropertiesRevision,
-                head.ExternalsRevision,
-                head.LastSuccessAt,
-                head.LastError,
-                head.IsMissing);
-            row["latest.revision"] = head.IndexedRevision > 0 ? head.IndexedRevision : null;
-            row["latest.author"] = head.Author;
-            row["latest.date"] = head.Date;
-            row["latest.message"] = FirstLineOrNull(head.Message);
-            rows.Add(row);
-        }
-
-        return rows;
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildCommitRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        var commits = await _store.ListCommitsAsync(cancellationToken);
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var commit in commits)
-        {
-            if (!visibleRepositories.TryGetValue(commit.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            var visibleChangedPaths = commit.ChangedPaths
-                .Where(p => access.GetAccess(repo.Id, p.Path) >= AccessLevel.Read)
-                .ToArray();
-            if (visibleChangedPaths.Length == 0)
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                commit.YoungestRevision,
-                commit.IndexedRevision,
-                0,
-                0,
-                0,
-                lastSuccessAt: null,
-                lastError: null,
-                isMissing: false);
-            AddCommitFields(row, commit.Revision, commit.Author, commit.Date, commit.Message);
-            AddChangedPathFields(row, "commit", visibleChangedPaths);
-            rows.Add(row);
-        }
-
-        return rows;
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildChangedPathRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        var changes = await _store.ListChangedPathsAsync(cancellationToken);
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var change in changes)
-        {
-            if (!visibleRepositories.TryGetValue(change.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            if (access.GetAccess(repo.Id, change.Path) < AccessLevel.Read)
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                change.YoungestRevision,
-                change.IndexedRevision,
-                0,
-                0,
-                0,
-                lastSuccessAt: null,
-                lastError: null,
-                isMissing: false);
-            AddCommitFields(row, change.Revision, change.Author, change.Date, change.Message);
-            row["change.action"] = change.Action;
-            row["change.path"] = change.Path;
-            rows.Add(row);
-        }
-
-        return rows;
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildTreeRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        var entries = await _store.ListHeadTreeEntriesAsync(cancellationToken);
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var entry in entries)
-        {
-            if (!visibleRepositories.TryGetValue(entry.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            if (access.GetAccess(repo.Id, entry.Path) < AccessLevel.Read)
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                entry.YoungestRevision,
-                entry.IndexedRevision,
-                entry.HeadTreeRevision,
-                0,
-                0,
-                lastSuccessAt: null,
-                lastError: null,
-                isMissing: false);
-            row["tree.revision"] = entry.HeadTreeRevision;
-            row["tree.path"] = entry.Path;
-            row["tree.name"] = entry.Name;
-            row["tree.extension"] = entry.Extension;
-            row["tree.isDirectory"] = entry.IsDirectory;
-            rows.Add(row);
-        }
-
-        return rows;
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildExternalRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        IReadOnlyList<RepositoryIndexQueryCondition> conditions,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        await _externalTargets.EnsureCurrentAsync(cancellationToken);
-        var targetRepositoryIds = ResolveExternalTargetRepositoryFilter(
-            visibleRepositories.Values,
-            conditions);
-        IReadOnlyList<RepositoryIndexExternal> externals;
-        if (targetRepositoryIds is null)
-        {
-            externals = await _store.ListHeadExternalsAsync(cancellationToken);
-        }
-        else
-        {
-            var filteredExternals = new List<RepositoryIndexExternal>();
-            foreach (var targetRepositoryId in targetRepositoryIds)
-            {
-                filteredExternals.AddRange(
-                    await _store.ListHeadExternalsByTargetAsync(
-                        targetRepositoryId,
-                        cancellationToken));
-            }
-
-            externals = filteredExternals;
-        }
-
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var external in externals)
-        {
-            if (!visibleRepositories.TryGetValue(external.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            var accessPath = external.ResolvedPath ?? external.ParentPath;
-            if (access.GetAccess(repo.Id, accessPath) < AccessLevel.Read)
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                external.YoungestRevision,
-                external.IndexedRevision,
-                0,
-                0,
-                external.ExternalsRevision,
-                lastSuccessAt: null,
-                lastError: null,
-                isMissing: false);
-            row["external.snapshotRevision"] = external.ExternalsRevision;
-            row["external.parentPath"] = external.ParentPath;
-            row["external.targetPath"] = external.TargetPath;
-            row["external.resolvedPath"] = external.ResolvedPath;
-            row["external.url"] = external.Url;
-            row["external.revision"] = external.Revision;
-            row["external.pegRevision"] = external.PegRevision;
-            row["external.isPinned"] = external.IsPinned;
-            row["external.raw"] = external.RawDefinition;
-            if (external.TargetRepositoryId is { } targetRepositoryId &&
-                external.TargetRepositoryPath is { } targetRepositoryPath &&
-                visibleRepositories.TryGetValue(targetRepositoryId, out var targetRepository) &&
-                access.GetAccess(targetRepositoryId, targetRepositoryPath) >= AccessLevel.Read)
-            {
-                row["external.targetRepositoryName"] = targetRepository.Name;
-                row["external.targetRepositoryPath"] = targetRepositoryPath;
-            }
-            else
-            {
-                row["external.targetRepositoryName"] = null;
-                row["external.targetRepositoryPath"] = null;
-            }
-
-            rows.Add(row);
-        }
-
-        return rows;
-    }
-
-    private static IReadOnlyCollection<Guid>? ResolveExternalTargetRepositoryFilter(
-        IEnumerable<Repository> visibleRepositories,
-        IReadOnlyList<RepositoryIndexQueryCondition> conditions)
-    {
-        var targetConditions = conditions
-            .Where(condition =>
-                string.Equals(
-                    condition.Field,
-                    "external.targetRepositoryName",
-                    StringComparison.OrdinalIgnoreCase) &&
-                NormalizeQueryToken(condition.Op) is "eq" or "in")
-            .ToArray();
-        if (targetConditions.Length == 0)
-        {
-            return null;
-        }
-
-        var repositoriesByName = visibleRepositories.ToDictionary(
-            repository => repository.Name,
-            StringComparer.OrdinalIgnoreCase);
-        HashSet<Guid>? matchedRepositoryIds = null;
-        foreach (var condition in targetConditions)
-        {
-            var names = NormalizeQueryToken(condition.Op) == "in"
-                ? condition.Values
-                : [condition.Value ?? ""];
-            var conditionMatches = names
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => name.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(repositoriesByName.ContainsKey)
-                .Select(name => repositoriesByName[name].Id)
-                .ToHashSet();
-
-            if (matchedRepositoryIds is null)
-            {
-                matchedRepositoryIds = conditionMatches;
-            }
-            else
-            {
-                matchedRepositoryIds.IntersectWith(conditionMatches);
-            }
-        }
-
-        return matchedRepositoryIds ?? [];
-    }
-
-    private async Task<List<Dictionary<string, object?>>> BuildPropertyRowsAsync(
-        IReadOnlyDictionary<Guid, Repository> visibleRepositories,
-        RepositoryAccessEvaluator.EvaluationContext access,
-        CancellationToken cancellationToken)
-    {
-        var properties = await _store.ListHeadPropertiesAsync(cancellationToken);
-        var rows = new List<Dictionary<string, object?>>();
-
-        foreach (var property in properties)
-        {
-            if (!visibleRepositories.TryGetValue(property.RepositoryId, out var repo))
-            {
-                continue;
-            }
-
-            if (access.GetAccess(repo.Id, property.Path) < AccessLevel.Read)
-            {
-                continue;
-            }
-
-            var row = CreateBaseRow(
-                repo,
-                access.GetAccess(repo.Id, "/"),
-                property.YoungestRevision,
-                property.IndexedRevision,
-                0,
-                property.PropertiesRevision,
-                0,
-                lastSuccessAt: null,
-                lastError: null,
-                isMissing: false);
-            row["property.snapshotRevision"] = property.PropertiesRevision;
-            row["property.path"] = property.Path;
-            row["property.nodeKind"] = property.NodeKind;
-            row["property.name"] = property.Name;
-            row["property.value"] = property.Value;
-            rows.Add(row);
-        }
-
-        return rows;
+            page.Rows);
     }
 
     private static RepositoryIndexQueryIndexInfo BuildIndexInfo(
@@ -511,66 +155,8 @@ public sealed class RepositoryIndexQueryService
             MissingRepositories: missingRepositories,
             BehindRepositories: behindRepositories,
             RemainingRevisions: remainingRevisions,
-            LastSuccessAt: status.LastSuccessAt,
+            LastSuccessAt: visibleRows.Select(r => r.LastSuccessAt).Max(),
             StaleSnapshotRepositories: staleSnapshotRepositories);
-    }
-
-    private Dictionary<string, object?> CreateBaseRow(
-        Repository repo,
-        AccessLevel rootAccess,
-        long youngestRevision,
-        long indexedRevision,
-        long headTreeRevision,
-        long propertiesRevision,
-        long externalsRevision,
-        DateTimeOffset? lastSuccessAt,
-        string? lastError,
-        bool isMissing)
-    {
-        var remaining = Math.Max(0, youngestRevision - indexedRevision);
-        return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["repository.name"] = repo.Name,
-            ["repository.createdAt"] = repo.CreatedAt,
-            ["repository.labels"] = RepositoryLabels.Normalize(repo.Labels).ToArray(),
-            ["repository.rootAccess"] = rootAccess.ToString(),
-            ["repository.inheritedContentGrants"] = repo.IncludeInheritedContentGrants,
-            ["repository.inheritedManagementGrants"] = repo.IncludeInheritedManagementGrants,
-            ["indexed.headRevision"] = youngestRevision,
-            ["indexed.revision"] = indexedRevision,
-            ["indexed.headTreeRevision"] = headTreeRevision,
-            ["indexed.propertiesRevision"] = propertiesRevision,
-            ["indexed.externalsRevision"] = externalsRevision,
-            ["indexed.remainingRevisions"] = remaining,
-            ["indexed.complete"] = !isMissing && remaining == 0,
-            ["indexed.lastSuccessAt"] = lastSuccessAt,
-            ["indexed.lastError"] = lastError,
-            ["indexed.isMissing"] = isMissing,
-        };
-    }
-
-    private static void AddCommitFields(
-        Dictionary<string, object?> row,
-        long revision,
-        string? author,
-        DateTimeOffset date,
-        string? message)
-    {
-        row["commit.revision"] = revision;
-        row["commit.author"] = author;
-        row["commit.date"] = date;
-        row["commit.message"] = FirstLineOrNull(message);
-    }
-
-    private static void AddChangedPathFields(
-        Dictionary<string, object?> row,
-        string prefix,
-        IReadOnlyList<SvnChangedPath> changedPaths)
-    {
-        row[$"{prefix}.changedPathCount"] = changedPaths.Count;
-        row[$"{prefix}.changedPaths"] = changedPaths
-            .Select(p => new RepositoryIndexQueryChangedPath(p.Action, p.Path))
-            .ToArray();
     }
 
     private static IEnumerable<Repository> FilterRepositoriesForQuery(
@@ -805,7 +391,6 @@ public sealed class RepositoryIndexQueryService
         new(
             string.IsNullOrWhiteSpace(from) ? "invalid" : from.Trim(),
             ScannedRepositories: 0,
-            ScannedRows: 0,
             MatchedRows: 0,
             Truncated: false,
             Offset: 0,
@@ -817,210 +402,6 @@ public sealed class RepositoryIndexQueryService
                 "Call svnhub_index_query_schema for supported fields, aliases, operators, and examples.",
             ],
             Rows: []);
-
-    private static bool MatchesAllConditions(
-        Dictionary<string, object?> row,
-        IReadOnlyList<RepositoryIndexQueryCondition> conditions) =>
-        conditions.All(condition => MatchesCondition(row, condition));
-
-    private static bool MatchesCondition(Dictionary<string, object?> row, RepositoryIndexQueryCondition condition)
-    {
-        var field = NormalizeField(condition.Field);
-        var op = NormalizeQueryToken(condition.Op);
-
-        row.TryGetValue(field, out var actual);
-
-        return op switch
-        {
-            "exists" => actual is not null,
-            "eq" => CompareValues(actual, condition.Value) == 0,
-            "neq" => CompareValues(actual, condition.Value) != 0,
-            "contains" => ContainsValue(actual, condition.Value),
-            "startswith" => StartsOrEndsWith(actual, condition.Value, starts: true),
-            "endswith" => StartsOrEndsWith(actual, condition.Value, starts: false),
-            "gt" => CompareValues(actual, condition.Value) > 0,
-            "gte" => CompareValues(actual, condition.Value) >= 0,
-            "lt" => CompareValues(actual, condition.Value) < 0,
-            "lte" => CompareValues(actual, condition.Value) <= 0,
-            "in" => condition.Values.Any(v => CompareValues(actual, v) == 0),
-            _ => throw new InvalidOperationException($"Unsupported query operator: {condition.Op}"),
-        };
-    }
-
-    private static int CompareValues(object? actual, string? expected)
-    {
-        if (actual is null)
-        {
-            return string.IsNullOrWhiteSpace(expected) ? 0 : -1;
-        }
-
-        if (actual is DateTimeOffset actualDate)
-        {
-            if (!DateTimeOffset.TryParse(expected, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var expectedDate))
-            {
-                return 1;
-            }
-
-            return actualDate.CompareTo(expectedDate);
-        }
-
-        if (actual is long actualLong)
-        {
-            return long.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expectedLong)
-                ? actualLong.CompareTo(expectedLong)
-                : 1;
-        }
-
-        if (actual is int actualInt)
-        {
-            return int.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expectedInt)
-                ? actualInt.CompareTo(expectedInt)
-                : 1;
-        }
-
-        if (actual is bool actualBool)
-        {
-            return bool.TryParse(expected, out var expectedBool)
-                ? actualBool.CompareTo(expectedBool)
-                : 1;
-        }
-
-        if (actual is IEnumerable<string> actualStrings)
-        {
-            return actualStrings.Any(value => string.Equals(value, expected, StringComparison.OrdinalIgnoreCase))
-                ? 0
-                : 1;
-        }
-
-        return string.Compare(
-            Convert.ToString(actual, CultureInfo.InvariantCulture),
-            expected,
-            StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool ContainsValue(object? actual, string? expected) =>
-        actual is not null &&
-        !string.IsNullOrEmpty(expected) &&
-        (actual is IEnumerable<string> actualStrings
-            ? actualStrings.Any(value => value.Contains(expected, StringComparison.OrdinalIgnoreCase))
-            : Convert.ToString(actual, CultureInfo.InvariantCulture)?.Contains(expected, StringComparison.OrdinalIgnoreCase) == true);
-
-    private static bool StartsOrEndsWith(object? actual, string? expected, bool starts)
-    {
-        if (actual is null || string.IsNullOrEmpty(expected))
-        {
-            return false;
-        }
-
-        if (actual is IEnumerable<string> actualStrings)
-        {
-            return starts
-                ? actualStrings.Any(value => value.StartsWith(expected, StringComparison.OrdinalIgnoreCase))
-                : actualStrings.Any(value => value.EndsWith(expected, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var text = Convert.ToString(actual, CultureInfo.InvariantCulture) ?? "";
-        return starts
-            ? text.StartsWith(expected, StringComparison.OrdinalIgnoreCase)
-            : text.EndsWith(expected, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static List<Dictionary<string, object?>> GroupRows(
-        IReadOnlyList<Dictionary<string, object?>> rows,
-        IReadOnlyList<string> groupBy)
-    {
-        var groups = rows.GroupBy(row =>
-            string.Join("\u001f", groupBy.Select(field => Convert.ToString(GetRowValue(row, field), CultureInfo.InvariantCulture) ?? "")));
-
-        var result = new List<Dictionary<string, object?>>();
-        foreach (var group in groups)
-        {
-            var first = group.First();
-            var grouped = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var field in groupBy)
-            {
-                grouped[NormalizeField(field)] = GetRowValue(first, field);
-            }
-
-            grouped["count"] = group.Count();
-
-            var latest = group
-                .OrderByDescending(GetBestDate)
-                .ThenByDescending(GetBestRevision)
-                .First();
-
-            CopyLatestFields(latest, grouped, "commit.");
-            CopyLatestFields(latest, grouped, "change.");
-            CopyLatestFields(latest, grouped, "tree.");
-            CopyLatestFields(latest, grouped, "property.");
-            CopyLatestFields(latest, grouped, "external.");
-            CopyLatestFields(latest, grouped, "latest.");
-            result.Add(grouped);
-        }
-
-        return result;
-    }
-
-    private static void CopyLatestFields(
-        Dictionary<string, object?> source,
-        Dictionary<string, object?> destination,
-        string prefix)
-    {
-        foreach (var (key, value) in source.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
-        {
-            destination["latest." + key] = value;
-        }
-    }
-
-    private static List<Dictionary<string, object?>> OrderRows(
-        List<Dictionary<string, object?>> rows,
-        IReadOnlyList<RepositoryIndexQueryOrder> orderBy)
-    {
-        if (orderBy.Count == 0)
-        {
-            return rows;
-        }
-
-        IOrderedEnumerable<Dictionary<string, object?>>? ordered = null;
-        foreach (var order in orderBy)
-        {
-            var field = NormalizeField(order.Field);
-            var descending = string.Equals(order.Direction, "desc", StringComparison.OrdinalIgnoreCase);
-            Func<Dictionary<string, object?>, object?> keySelector = row => GetRowValue(row, field);
-
-            ordered = ordered is null
-                ? (descending ? rows.OrderByDescending(keySelector, QueryValueComparer.Instance) : rows.OrderBy(keySelector, QueryValueComparer.Instance))
-                : (descending ? ordered.ThenByDescending(keySelector, QueryValueComparer.Instance) : ordered.ThenBy(keySelector, QueryValueComparer.Instance));
-        }
-
-        return ordered?.ToList() ?? rows;
-    }
-
-    private static Dictionary<string, object?> SelectRow(
-        Dictionary<string, object?> row,
-        IReadOnlyList<string> select,
-        string from,
-        bool isGrouped)
-    {
-        if (select.Count == 0)
-        {
-            select = GetDefaultSelect(from, isGrouped);
-        }
-
-        if (select.Any(s => string.Equals(s, "*", StringComparison.Ordinal)))
-        {
-            return new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase);
-        }
-
-        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var field in select)
-        {
-            var normalized = NormalizeField(field);
-            result[normalized] = GetRowValue(row, normalized);
-        }
-
-        return result;
-    }
 
     private static IReadOnlyList<string> GetDefaultSelect(string from, bool isGrouped)
     {
@@ -1038,54 +419,6 @@ public sealed class RepositoryIndexQueryService
             "externals" => ["repository.name", "external.parentPath", "external.targetPath", "external.resolvedPath", "external.url", "external.targetRepositoryName", "external.targetRepositoryPath", "external.revision", "external.isPinned"],
             _ => ["repository.name", "repository.labels", "latest.revision", "latest.author", "latest.date", "latest.message", "indexed.remainingRevisions"],
         };
-    }
-
-    private static object? GetRowValue(Dictionary<string, object?> row, string field) =>
-        row.TryGetValue(NormalizeField(field), out var value) ? value : null;
-
-    private static DateTimeOffset? GetBestDate(Dictionary<string, object?> row)
-    {
-        if (row.TryGetValue("commit.date", out var commitDate) && commitDate is DateTimeOffset c)
-        {
-            return c;
-        }
-
-        if (row.TryGetValue("latest.date", out var latestDate) && latestDate is DateTimeOffset l)
-        {
-            return l;
-        }
-
-        return null;
-    }
-
-    private static long GetBestRevision(Dictionary<string, object?> row)
-    {
-        if (row.TryGetValue("commit.revision", out var commitRevision) && commitRevision is long c)
-        {
-            return c;
-        }
-
-        if (row.TryGetValue("latest.revision", out var latestRevision) && latestRevision is long l)
-        {
-            return l;
-        }
-
-        if (row.TryGetValue("tree.revision", out var treeRevision) && treeRevision is long t)
-        {
-            return t;
-        }
-
-        if (row.TryGetValue("external.snapshotRevision", out var externalSnapshotRevision) && externalSnapshotRevision is long e)
-        {
-            return e;
-        }
-
-        if (row.TryGetValue("property.snapshotRevision", out var propertySnapshotRevision) && propertySnapshotRevision is long p)
-        {
-            return p;
-        }
-
-        return 0;
     }
 
     private static void ValidateQuery(string from, RepositoryIndexQueryRequest query)
@@ -1189,55 +522,6 @@ public sealed class RepositoryIndexQueryService
     private static string NormalizeField(string? value) =>
         (value ?? "").Trim().ToLowerInvariant();
 
-    private static string? FirstLineOrNull(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        return value
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault();
-    }
-
-    private sealed class QueryValueComparer : IComparer<object?>
-    {
-        public static QueryValueComparer Instance { get; } = new();
-
-        public int Compare(object? x, object? y)
-        {
-            if (ReferenceEquals(x, y))
-            {
-                return 0;
-            }
-
-            if (x is null)
-            {
-                return -1;
-            }
-
-            if (y is null)
-            {
-                return 1;
-            }
-
-            if (x is DateTimeOffset dx && y is DateTimeOffset dy)
-            {
-                return dx.CompareTo(dy);
-            }
-
-            if (x is IComparable comparable && x.GetType() == y.GetType())
-            {
-                return comparable.CompareTo(y);
-            }
-
-            return string.Compare(
-                Convert.ToString(x, CultureInfo.InvariantCulture),
-                Convert.ToString(y, CultureInfo.InvariantCulture),
-                StringComparison.OrdinalIgnoreCase);
-        }
-    }
 }
 
 public sealed class RepositoryIndexQueryRequest
@@ -1275,7 +559,6 @@ public sealed class RepositoryIndexQueryOrder
 public sealed record RepositoryIndexQueryResult(
     string From,
     int ScannedRepositories,
-    int ScannedRows,
     int MatchedRows,
     bool Truncated,
     int Offset,

@@ -129,11 +129,12 @@ export function copperLabels(frame, routing, getLayer) {
             if (!text) {
                 text = doc.createElementNS(ns, 'text');
                 text.dataset.object = label.id;
-                text.setAttribute('transform', `translate(${label.x} ${label.y}) scale(${mirror} 1) rotate(${angle})`);
                 text.setAttribute('stroke-width', '.12em');
                 displayed.set(label.id, text);
                 fragment.append(text);
             }
+            const transform = `translate(${label.x} ${label.y}) scale(${mirror} 1) rotate(${angle})`;
+            if (text.getAttribute('transform') !== transform) text.setAttribute('transform', transform);
             const size = String(px / scale);
             if (text.getAttribute('font-size') !== size) text.setAttribute('font-size', size);
             if (text.childElementCount !== fit.rows.length) {

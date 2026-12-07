@@ -134,7 +134,7 @@ builder.Services
             Description = "Read-only access to repositories visible to the authenticated SvnHub user.",
         };
         o.ServerInstructions =
-            "Use these tools for read-only SVN repository inspection. Do not assume binary or oversized files have previewable contents.";
+            "Use these tools to inspect SVN repositories and SvnHub issues. List issues without a repository name to search across readable repositories. Do not assume binary or oversized files have previewable contents.";
     })
     .WithHttpTransport(o =>
     {

@@ -100,10 +100,15 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
             openCount = counts.GetInt32(0);
             closedCount = counts.GetInt32(1);
         }
-        var pages = Math.Max(1, (int)Math.Ceiling((filter.Closed ? closedCount : openCount) / (double)PageSize));
+        var total = filter.Closed switch { true => closedCount, false => openCount, null => openCount + closedCount };
+        var pages = Math.Max(1, (int)Math.Ceiling(total / (double)PageSize));
         page = Math.Clamp(page, 1, pages);
-        command.CommandText = $"select {SummaryColumns}, i.repo {fromWhere} and closed = $closed order by created desc, number desc, i.repo limit $limit offset $offset";
-        command.Parameters.AddWithValue("$closed", filter.Closed);
+        if (filter.Closed is bool closed)
+        {
+            fromWhere += " and closed = $closed";
+            command.Parameters.AddWithValue("$closed", closed);
+        }
+        command.CommandText = $"select {SummaryColumns}, i.repo {fromWhere} order by created desc, number desc, i.repo limit $limit offset $offset";
         command.Parameters.AddWithValue("$limit", PageSize);
         command.Parameters.AddWithValue("$offset", (page - 1) * PageSize);
         using var reader = command.ExecuteReader();
@@ -113,7 +118,7 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
         return new(rows, openCount, closedCount, page, pages);
     }
 
-    public IssueThread? Find(Guid repository, int number)
+    public IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: true);
@@ -130,7 +135,21 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
             body = row.GetString(8);
             version = row.GetInt32(9);
         }
-        command.CommandText = "select id, kind, author, date, body from issue_activity where repo = $repo and issue = $number order by id";
+        command.CommandText = "select id, kind, author, date, body from issue_activity where repo = $repo and issue = $number";
+        if (beforeActivityId.HasValue)
+        {
+            command.CommandText += " and id < $before";
+            command.Parameters.AddWithValue("$before", beforeActivityId.Value);
+        }
+        if (latestActivityLimit.HasValue)
+        {
+            command.CommandText += " order by id desc limit $limit";
+            command.Parameters.AddWithValue("$limit", latestActivityLimit.Value);
+        }
+        else
+        {
+            command.CommandText += " order by id";
+        }
         var activity = new List<IssueActivity>();
         using (var reader = command.ExecuteReader())
         {
@@ -138,7 +157,13 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
                 activity.Add(new(reader.GetInt64(0), (IssueActivityKind)reader.GetInt32(1), reader.GetGuid(2),
                     DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
         }
-        command.CommandText = "select id, filename, activity from issue_attachments where repo = $repo and issue = $number order by id";
+        command.CommandText = "select id, filename, activity from issue_attachments where repo = $repo and issue = $number";
+        if (latestActivityLimit.HasValue || beforeActivityId.HasValue)
+        {
+            command.CommandText += " and (activity is null or activity in (select value from json_each($activities)))";
+            command.Parameters.AddWithValue("$activities", JsonSerializer.Serialize(activity.Select(a => a.Id)));
+        }
+        command.CommandText += " order by id";
         using var attachments = command.ExecuteReader();
         var files = new List<IssueAttachment>();
         while (attachments.Read())

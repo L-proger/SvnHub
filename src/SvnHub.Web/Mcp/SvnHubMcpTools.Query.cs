@@ -15,7 +15,7 @@ public sealed partial class SvnHubMcpTools
     [Description(
         "Run a safe declarative query against the SvnHub SQLite metadata index. " +
         "This tool never reads live SVN repositories. It searches indexed revisions, changed paths, HEAD tree entries, directory/root properties, and svn:externals declarations, so results can be incomplete when the index is behind HEAD. " +
-        "Use from=repositories for one row per visible indexed repository with latest indexed commit and index status fields. " +
+        "Use from=repositories for one row per visible indexed repository with latest visible indexed commit and index status fields. " +
         "Use from=commits for indexed revision rows. Use from=changedPaths for indexed changed-path rows. " +
         "Use from=tree for current HEAD file/folder existence by path, name, extension, and isDirectory. " +
         "tree.extension result values include the leading dot, for example .pri, but filters accept either pri or .pri for eq/neq/in. " +
@@ -28,7 +28,7 @@ public sealed partial class SvnHubMcpTools
         "Pagination: default limit is 100, maximum limit is 1000, default offset is 0. If truncated=true, matchedRows is the real total count; repeat the same query with a higher limit or with offset=previous offset+limit until truncated=false. For all rows over 1000, use multiple pages with a stable orderBy. " +
         "Operators: eq, neq, contains, startsWith, endsWith, gt, gte, lt, lte, in, exists. " +
         "Aliases are accepted as standalone fields: repositoryName, label, labels, revision, author, date, message, path, action, name, value, nodeKind, extension, isDirectory, targetPath, resolvedPath, url, targetRepository, targetRepositoryName, targetRepositoryPath, isPinned. Do not combine aliases with slash characters. " +
-        "Example repositories where latest indexed commit is by user: {\"from\":\"repositories\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"select\":[\"repositoryName\",\"revision\",\"author\",\"date\",\"message\",\"indexed.remainingRevisions\"]}. " +
+        "Example repositories where latest visible indexed commit is by user: {\"from\":\"repositories\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"select\":[\"repositoryName\",\"revision\",\"author\",\"date\",\"message\",\"indexed.remainingRevisions\"]}. " +
         "Example repositories with label PewCB: {\"from\":\"repositories\",\"where\":[{\"field\":\"label\",\"op\":\"eq\",\"value\":\"PewCB\"}],\"select\":[\"repositoryName\",\"labels\",\"revision\",\"author\"]}. " +
         "Example repositories where user participated: {\"from\":\"commits\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"groupBy\":[\"repositoryName\"],\"select\":[\"repositoryName\",\"count\",\"latest.commit.revision\",\"latest.commit.date\",\"latest.commit.message\"]}. " +
         "Example changed paths by user: {\"from\":\"changedPaths\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"select\":[\"repositoryName\",\"revision\",\"date\",\"author\",\"action\",\"path\"]}. " +
@@ -74,7 +74,7 @@ public sealed partial class SvnHubMcpTools
             [
                 new McpIndexQuerySourceSchema(
                     "repositories",
-                    "One row per visible indexed repository. Use this for latest indexed commit and index catch-up status.",
+                    "One row per visible indexed repository. Use this for latest visible indexed commit and index catch-up status.",
                     Fields:
                     [
                         "repository.name",
@@ -342,7 +342,7 @@ public sealed partial class SvnHubMcpTools
             Examples:
             [
                 new McpIndexQueryExample(
-                    "Repositories where the latest indexed commit is by sergey.serb",
+                    "Repositories where the latest visible indexed commit is by sergey.serb",
                     new RepositoryIndexQueryRequest
                     {
                         From = "repositories",

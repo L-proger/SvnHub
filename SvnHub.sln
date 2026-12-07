@@ -43,6 +43,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OriginalCircuit.Altium.Gene
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OriginalCircuit.Eda.Rendering.Svg", "third_party\AltiumSharp\shared\OriginalCircuit.Eda.Rendering\src\OriginalCircuit.Eda.Rendering.Svg\OriginalCircuit.Eda.Rendering.Svg.csproj", "{068BDC68-3B0E-462E-9DF4-D718756FFF7D}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SvnHub.Mcp.Tests", "tests\SvnHub.Mcp.Tests\SvnHub.Mcp.Tests.csproj", "{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -185,6 +189,18 @@ Global
 		{068BDC68-3B0E-462E-9DF4-D718756FFF7D}.Release|x64.Build.0 = Release|Any CPU
 		{068BDC68-3B0E-462E-9DF4-D718756FFF7D}.Release|x86.ActiveCfg = Release|Any CPU
 		{068BDC68-3B0E-462E-9DF4-D718756FFF7D}.Release|x86.Build.0 = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|x64.Build.0 = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Debug|x86.Build.0 = Debug|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|x64.ActiveCfg = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|x64.Build.0 = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|x86.ActiveCfg = Release|Any CPU
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -208,5 +224,6 @@ Global
 		{23646032-19BF-4A4C-B496-1841BD0DDF9E} = {E0F59355-2EA2-2F92-F581-C8362CEF4C5A}
 		{9BE3D54B-CA56-4B94-8A9B-7B54E01D6879} = {E0F59355-2EA2-2F92-F581-C8362CEF4C5A}
 		{068BDC68-3B0E-462E-9DF4-D718756FFF7D} = {E2C7B820-1910-A1EC-499F-D57D607E2971}
+		{EAF8F0AD-13C7-488E-9B57-C0C131BF03D9} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal
