@@ -9,9 +9,11 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
     const result = panel.querySelector('output');
     const snap = panel.querySelector('input');
     const overlay = root.querySelector('.pcb-ruler-overlay');
-    const [line, first, second, target] = overlay.children;
+    const [projections, line, first, second, target] = overlay.children;
     const dots = [first, second];
-    let active = false, ends = [], svg, preview, guidedPreview = false, shiftDown = false, ctrlDown = false;
+    const coordinates = panel.querySelector('table'), metrics = panel.querySelector('dl');
+    const [lengthValue, angleValue, elevationValue] = metrics.querySelectorAll('dd');
+    let active = false, ends = [], svg, preview, shiftDown = false, ctrlDown = false;
     let worker, pickContour, pending = [], hoverFrame = 0, lastPointer;
     let hoverTimer, hoverVersion = 0, pickVersion = 0, clicks = Promise.resolve();
     let centers;
@@ -98,8 +100,7 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
             x = ax + along * ux;
             y = ay + along * uy;
         }
-        const guided = Boolean(direction);
-        if (!snap.checked || !pickContour) return { point: [x, y, 0], snapped: false, guided };
+        if (!snap.checked || !pickContour) return { point: [x, y, 0], snapped: false };
         const border = pickContour(x, y, radius, { direction, wantNormal: !start });
         let nearest = border, limit = border ? Math.hypot(border.x - x, border.y - y) : radius;
         if (!border?.corner) nearbyCenters(layer, x, y, limit, (ax, ay) => {
@@ -107,7 +108,7 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
             const d = Math.hypot(ax - x, ay - y);
             if (d < limit) { nearest = { x: ax, y: ay }; limit = d; }
         });
-        return { point: [nearest?.x ?? x, nearest?.y ?? y, 0], snapped: Boolean(nearest), normal: nearest?.normal, guided };
+        return { point: [nearest?.x ?? x, nearest?.y ?? y, 0], snapped: Boolean(nearest), normal: nearest?.normal };
     }
 
     function click2d(event) {
@@ -122,21 +123,30 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         prepareContours();
     }
 
+    function showHover(hit) {
+        preview = hit && (hit.snapped || ends.length === 1) ? hit : null;
+        draw();
+    }
+
     function updateHover() {
         hoverFrame = 0;
         if (!active || !lastPointer) return;
         if (!stage.hidden) {
-            if (!snap.checked) return;
-            const version = ++hoverVersion;
-            clearTimeout(hoverTimer);
+            if ((!snap.checked && ends.length !== 1) || hoverTimer != null) return;
+            const version = hoverVersion;
+            // Sample the latest pointer at a bounded rate, even during continuous motion.
             hoverTimer = setTimeout(async () => {
+                const pointer = lastPointer;
                 try {
-                    const hit = await controls()?.ruler.pick(lastPointer, snapRadius, nearbyCenters);
-                    if (version !== hoverVersion) return;
-                    preview = hit?.snapped ? hit.point : null;
-                    draw();
+                    const hit = await controls()?.ruler.pick(pointer, snap.checked ? snapRadius : 0, nearbyCenters);
+                    if (version === hoverVersion) showHover(hit);
                 } catch {
-                    if (version === hoverVersion) { preview = null; draw(); }
+                    if (version === hoverVersion) showHover(null);
+                } finally {
+                    if (version === hoverVersion) {
+                        hoverTimer = null;
+                        if (pointer !== lastPointer) updateHover();
+                    }
                 }
             }, 65);
             return;
@@ -146,53 +156,72 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         if (snap.checked && !pickContour) prepareContours();
         sample.shift = shiftDown;
         sample.ctrl = ctrlDown;
-        const hit = resolve2d(sample);
-        guidedPreview = hit.guided;
-        preview = hit.snapped || hit.guided ? hit.point : null;
-        target.classList.toggle('axis-only', hit.guided && !hit.snapped);
-        draw();
+        showHover(resolve2d(sample));
     }
 
     function forgetHover() {
         hoverVersion++;
         clearTimeout(hoverTimer);
+        hoverTimer = null;
         lastPointer = preview = null;
-        guidedPreview = false;
-        target.classList.remove('axis-only');
         cancelAnimationFrame(hoverFrame);
         hoverFrame = 0;
         draw();
     }
 
+    function readout(a, b, flat) {
+        panel.classList.toggle('is-flat', flat);
+        coordinates.hidden = !a;
+        metrics.hidden = !b;
+        if (!a) return;
+        const delta = b?.map((n, i) => n - a[i]);
+        const format = n => (Math.round(n * 1000) / 1000).toFixed(3);
+        const rows = coordinates.tBodies[0].rows;
+        for (const [r, point] of [a, b, delta].entries()) {
+            for (let i = 0; i < (flat ? 2 : 3); i++) {
+                const cell = rows[r].cells[i + 1], value = point ? format(point[i]) : '—';
+                if (cell.textContent !== value) cell.textContent = value;
+            }
+        }
+        if (!delta) return;
+        const [dx, dy, dz] = delta, xy = Math.hypot(dx, dy), length = Math.hypot(xy, dz);
+        const degrees = radians => (Math.round(radians * 1800 / Math.PI) / 10).toFixed(1) + '°';
+        lengthValue.textContent = format(length) + ' mm';
+        angleValue.textContent = xy ? degrees(Math.atan2(dy, dx)) : '—';
+        if (!flat) elevationValue.textContent = length ? degrees(Math.atan2(dz, xy)) : '—';
+    }
+
     function draw() {
         if (!active) return;
+        const flat = stage.hidden, a = ends[0]?.point;
+        const b = ends[1]?.point ?? (a && preview?.point);
+        readout(a, b, flat);
         if (!ends.length && !preview) {
             overlay.setAttribute('hidden', '');
             return;
         }
-        const flat = stage.hidden;
         const surface = flat ? frame : stage;
         const box = surface.getBoundingClientRect(), parent = root.getBoundingClientRect();
         const matrix = flat && svg && transform2d();
-        const screen = ends.map(({ point }) => {
+        function project(point) {
             if (!flat) return controls()?.ruler.project(point);
             if (!matrix) return null;
             const p = new DOMPoint(point[0], point[1]).matrixTransform(matrix);
             return [p.x, p.y];
-        });
+        }
+        const screen = ends.map(({ point }) => project(point));
         overlay.toggleAttribute('hidden', screen.some(p => !p));
         if (overlay.hasAttribute('hidden')) return;
         overlay.style.left = box.left - parent.left + surface.clientLeft - root.clientLeft + 'px';
         overlay.style.top = box.top - parent.top + surface.clientTop - root.clientTop + 'px';
         overlay.style.width = surface.clientWidth + 'px';
         overlay.style.height = surface.clientHeight + 'px';
-        const marker = preview && (flat
-            ? matrix && new DOMPoint(preview[0], preview[1]).matrixTransform(matrix)
-            : controls()?.ruler.project(preview));
+        const marker = preview && project(preview.point);
         target.style.display = marker ? '' : 'none';
         if (marker) {
-            target.setAttribute('cx', flat ? marker.x : marker[0]);
-            target.setAttribute('cy', flat ? marker.y : marker[1]);
+            target.setAttribute('cx', marker[0]);
+            target.setAttribute('cy', marker[1]);
+            target.classList.toggle('free', !preview.snapped);
         }
         for (const [i, dot] of dots.entries()) {
             dot.style.display = screen[i] ? '' : 'none';
@@ -201,15 +230,24 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
             dot.classList.toggle('snapped', ends[i].snapped);
             dot.setAttribute('cx', x);
             dot.setAttribute('cy', y);
-            line.setAttribute('x' + (i + 1), x);
-            line.setAttribute('y' + (i + 1), y);
         }
-        const guide = flat && marker && ends.length === 1 && guidedPreview;
-        if (guide) {
-            line.setAttribute('x2', marker.x);
-            line.setAttribute('y2', marker.y);
+        const from = screen[0], to = screen[1] ?? marker;
+        const measuring = from && to;
+        line.style.display = measuring ? '' : 'none';
+        projections.style.display = 'none';
+        if (measuring) {
+            line.setAttribute('x1', from[0]);
+            line.setAttribute('y1', from[1]);
+            line.setAttribute('x2', to[0]);
+            line.setAttribute('y2', to[1]);
+            const path = [from, project([b[0], a[1], a[2]])];
+            if (!flat && b[2] !== a[2]) path.push(project([b[0], b[1], a[2]]));
+            path.push(to);
+            if (path.every(Boolean)) {
+                projections.setAttribute('points', path.map(p => p.join(',')).join(' '));
+                projections.style.display = '';
+            }
         }
-        line.style.display = ends.length === 2 || guide ? '' : 'none';
     }
 
     function clear() {
@@ -230,16 +268,8 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         if (ends.length === 2) ends = [];
         ends.push(hit);
         if (ends.length === 1) {
-            result.textContent = (hit.snapped ? 'Snapped. ' : '') + 'Pick the second point.' +
-                (stage.hidden ? ' Hold Shift for X or Y.' : '') +
-                (hit.normal ? ' Hold Ctrl for perpendicular.' : '');
-        } else {
-            const delta = hit.point.map((n, i) => n - ends[0].point[i]);
-            const format = n => (Math.round(n * 1000) / 1000).toFixed(3);
-            const components = delta.slice(0, stage.hidden ? 2 : 3)
-                .map((n, i) => 'Δ' + 'XYZ'[i] + ' ' + format(n) + ' mm');
-            result.textContent = ['Length ' + format(Math.hypot(...delta)) + ' mm', ...components].join('    ');
-        }
+            result.textContent = (hit.snapped ? 'Snapped. ' : '') + 'Pick the second point.';
+        } else result.textContent = '';
         draw();
     }
 
@@ -290,7 +320,7 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
     root.ownerDocument.addEventListener('keydown', rulerKey);
     root.ownerDocument.addEventListener('keyup', rulerKey);
     function movePointer(event) {
-        if (!active || event.buttons || (!snap.checked && !(stage.hidden && ends.length === 1))) return;
+        if (!active || event.buttons || (!snap.checked && ends.length !== 1)) return;
         if (!stage.hidden && event.target.tagName !== 'CANVAS') return forgetHover();
         shiftDown = event.shiftKey;
         ctrlDown = event.ctrlKey;

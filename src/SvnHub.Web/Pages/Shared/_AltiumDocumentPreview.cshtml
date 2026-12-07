@@ -69,12 +69,28 @@
     </div>
     @if (Model.IsAltiumPcbDocument)
     {
-        <div class="pcb-ruler-panel" data-ruler-panel hidden>
-            <label><input type="checkbox" class="form-check-input me-1" data-ruler-snap checked /> Snap to geometry</label>
-            <output data-ruler-result></output>
+        <div class="pcb-ruler-dock">
+            <div class="pcb-ruler-panel" data-ruler-panel hidden>
+                <label><input type="checkbox" class="form-check-input me-1" data-ruler-snap checked /> Snap to geometry</label>
+                <table hidden aria-label="Board coordinates in millimetres" title="Board coordinates in mm, with X and Y relative to the board centre">
+                    <thead><tr><td>mm</td><th scope="col">X</th><th scope="col">Y</th><th scope="col">Z</th></tr></thead>
+                    <tbody>
+                        <tr><th scope="row">A</th><td></td><td></td><td></td></tr>
+                        <tr><th scope="row">B</th><td></td><td></td><td></td></tr>
+                        <tr><th scope="row">Δ</th><td></td><td></td><td></td></tr>
+                    </tbody>
+                </table>
+                <dl hidden>
+                    <dt>Length</dt><dd></dd>
+                    <dt title="Direction from A to B, measured from +X towards +Y">XY angle</dt><dd></dd>
+                    <dt title="Angle above or below the board plane">Elevation</dt><dd></dd>
+                </dl>
+                <output data-ruler-result></output>
+                <small class="pcb-ruler-shortcuts">Hold Shift (X/Y) or Ctrl (⊥ to edge).</small>
+            </div>
         </div>
         <svg class="pcb-ruler-overlay" aria-hidden="true" hidden>
-            <line /><circle r="4" /><circle r="4" /><circle class="pcb-ruler-target" r="7" />
+            <polyline /><line /><circle r="4" /><circle r="4" /><circle class="pcb-ruler-target" r="7" />
         </svg>
     }
     <iframe class="altium-preview-frame"
