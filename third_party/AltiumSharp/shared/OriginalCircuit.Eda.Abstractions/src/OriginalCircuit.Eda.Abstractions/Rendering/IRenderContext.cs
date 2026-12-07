@@ -245,6 +245,13 @@ public interface IRenderContext
     /// <summary>Ends the most recently started <see cref="BeginGroup"/>.</summary>
     void EndGroup();
 
+    /// <summary>Draws the artwork once and returns an action to paint it again under the current clip and transform.</summary>
+    Action DrawReusableGroup(Action draw)
+    {
+        draw();
+        return draw;
+    }
+
     /// <summary>Applies a translation to the current transform.</summary>
     /// <param name="dx">X translation.</param>
     /// <param name="dy">Y translation.</param>

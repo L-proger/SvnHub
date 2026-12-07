@@ -32,6 +32,7 @@ public sealed class PcbRealisticRenderer
 
     /// <summary>The output backend composites finished drill apertures separately.</summary>
     public bool ExternalDrills { get; init; }
+    public PcbBoardMilling? Milling { get; init; }
     private readonly CoordTransform _transform;
     private readonly PcbRealisticStyle _style;
     private readonly uint _backgroundArgb;
@@ -142,7 +143,6 @@ public sealed class PcbRealisticRenderer
         var padRuleExp = ResolveSolderMaskRuleExpansion(document, forVia: false);
         var viaRuleExp = ResolveSolderMaskRuleExpansion(document, forVia: true);
         var metal = CollectMetal(collected, bottom, sideSignalLayer, padRuleExp, viaRuleExp);
-        var millingLayers = MillingLayers(document);
 
         // Plated-copper colour: exposed copper reads as the surface finish (or bare copper when finish is
         // disabled). The whole copper layer is drawn in this colour; the mask then tints whatever it covers.
@@ -163,14 +163,16 @@ public sealed class PcbRealisticRenderer
 
         // Layer 1 ── Substrate (bare laminate). Non-zero winding fill: a real board outline is often a
         //            non-simple polygon (tessellated arcs, slots) that an even-odd fill would cancel.
+        context.BeginGroup("board-artwork");
         context.BeginGroup("substrate");
-        RenderSubstrate(context, outline, substrateArgb);
+        var paintSubstrate = context.DrawReusableGroup(() => RenderSubstrate(context, outline, substrateArgb));
         context.EndGroup();
 
         // Layer 2 ── Copper (plated). Every copper feature on this side. Where the mask doesn't cover it,
         //            it shows as exposed plating; where the mask covers it, the translucent mask tints it.
         context.BeginGroup("copper");
-        DrawCopperLayer(context, collected, metal, copperLayer, copperShownArgb, substrateArgb);
+        var paintCopper = context.DrawReusableGroup(() =>
+            DrawCopperLayer(context, collected, metal, copperLayer, copperShownArgb, substrateArgb));
         // A via has an annulus at this surface. Its bore interrupts even a solid copper pour.
         // Painting it before the mask retains the mask tint in 2D and the copper edge in the 3D finish map.
         if (_style.ShowDrillHoles && _style.ShowSolderMask && outline is not null)
@@ -195,8 +197,8 @@ public sealed class PcbRealisticRenderer
             {
                 context.SaveState();
                 context.SetClipPath(openings, metal.Where(m => m.HasOpening).Select(m => m.OpeningArcSteps).ToArray());
-                RenderSubstrate(context, outline, substrateArgb);                         // exposed laminate
-                DrawCopperLayer(context, collected, metal, copperLayer, copperShownArgb, substrateArgb); // exposed plating
+                paintSubstrate();
+                paintCopper(); // The base pass's separate via-hole paint stays outside this clip.
                 context.RestoreState();
             }
             context.EndGroup();
@@ -224,47 +226,27 @@ public sealed class PcbRealisticRenderer
             context.EndGroup();
         }
 
+        context.EndGroup(); // board-artwork: the selection can dim the board independently of the background.
+
         // Layer 6 ── Cut-outs / slots remove board material, so they are painted in the page background to
         //            read as a hole right through the board. Two sources contribute: geometry on a
         //            mechanical milling ("RouteToolPath") layer, and any region flagged as a board cut-out
         //            (the ISBOARDCUTOUT key) — these mark a void in the board shape, live on a mechanical
         //            layer, and are otherwise drawn by no other pass. (A Cutout-kind region on a copper
         //            layer is only a void in a pour, not a hole through the board, so it is not included.)
-        var boardCutouts = collected.Regions
-            .Where(r => r.IsBoardCutout == true && !millingLayers.Contains(r.Layer))
-            .ToList();
-        if (millingLayers.Count > 0 || boardCutouts.Count > 0)
+        var milling = Milling ?? PcbBoardMilling.Select(document, collected.Tracks, collected.Arcs, collected.Fills, collected.Regions);
+        if (!milling.IsEmpty)
         {
             context.BeginGroup("cutouts");
-            foreach (var t in collected.Tracks) if (millingLayers.Contains(t.Layer)) DrawTrack(context, t, _backgroundArgb);
-            foreach (var a in collected.Arcs) if (millingLayers.Contains(a.Layer)) DrawArc(context, a, _backgroundArgb);
-            foreach (var f in collected.Fills) if (millingLayers.Contains(f.Layer)) DrawFill(context, f, _backgroundArgb);
-            foreach (var r in collected.Regions) if (millingLayers.Contains(r.Layer)) DrawRegion(context, r, _backgroundArgb);
-            foreach (var r in boardCutouts) DrawRegion(context, r, _backgroundArgb);
+            foreach (var t in milling.Tracks) DrawTrack(context, t, _backgroundArgb);
+            foreach (var a in milling.Arcs) DrawArc(context, a, _backgroundArgb);
+            foreach (var f in milling.Fills) DrawFill(context, f, _backgroundArgb);
+            foreach (var r in milling.Regions) DrawRegion(context, r, _backgroundArgb);
             context.EndGroup();
         }
 
         if (clip) context.RestoreState();
         if (bottom) context.RestoreState();
-    }
-
-    // Mechanical layer ids designated for milling/routing (Board6 "LAYER{id}MECHKIND = RouteToolPath" or a
-    // milling/rout kind). Geometry on these layers cuts through the board.
-    private static HashSet<int> MillingLayers(PcbDocument document)
-    {
-        var layers = new HashSet<int>();
-        if (document.BoardParameters is not { } bp) return layers;
-        foreach (var (key, value) in bp)
-        {
-            if (!key.EndsWith("MECHKIND", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!(value.Contains("Rout", StringComparison.OrdinalIgnoreCase) ||
-                  value.Contains("Mill", StringComparison.OrdinalIgnoreCase))) continue;
-            // key forms like "LAYER64MECHKIND"; pull the plain layer id (the one matching primitive.Layer).
-            var m = System.Text.RegularExpressions.Regex.Match(key, @"^LAYER(\d+)MECHKIND$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if (m.Success && int.TryParse(m.Groups[1].Value, out var id)) layers.Add(id);
-        }
-        return layers;
     }
 
     // Draws every copper feature on the side (tracks/arcs/fills/regions + text + pad/via metal) in one

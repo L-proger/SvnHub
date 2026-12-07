@@ -27,48 +27,33 @@ public sealed class AltiumPreviewRenderer
         AltiumProject? project = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-
+        var kind = AltiumPreviewFileClassifier.GetKind(path);
+        if (kind == AltiumPreviewKind.PcbDocument)
+            return RenderBoardSvg(AltiumBoardCache.Read(bytes, cancellationToken), side, cancellationToken);
+        if (kind != AltiumPreviewKind.SchematicDocument)
+            throw new InvalidOperationException("This file type is not supported by the Altium preview renderer.");
         await using var input = new MemoryStream(bytes, writable: false);
         await using var output = new MemoryStream();
-
-        var options = new RenderOptions
-        {
-            Width = DefaultWidth,
-            Height = DefaultHeight,
-            AutoZoom = true,
-        };
-
-        switch (AltiumPreviewFileClassifier.GetKind(path))
-        {
-            case AltiumPreviewKind.SchematicDocument:
-                var schematic = new SchDocReader().Read(input);
-                schematic.FilePath = path.Replace('\\', '/');
-                schematic.FileName = Path.GetFileName(schematic.FilePath);
-                schematic.ProjectFileName = Path.GetFileName(project?.FilePath);
-                schematic.ProjectNetColors = project?.ReadNetColors();
-                var schematicRenderer = new SvgRenderer { SchematicFontEmScale = _fontEmbedder.GetSchematicEmScale };
-                await schematicRenderer.RenderAsync(schematic, output, options, cancellationToken);
-                break;
-
-            case AltiumPreviewKind.PcbDocument:
-            {
-                var board = new PcbDocReader(new OriginalCircuit.Altium.AltiumReaderOptions
-                    { ReadEmbeddedPayloads = false }).Read(input, cancellationToken);
-                var style = new AltiumBoardColors(board).ForSide(ToPcbViewSide(side));
-                using var trueType = new AltiumPcbTrueTypeLayout(board);
-                var drills = new AltiumBoardDrills(board, mesh: false, cancellationToken);
-                var boardRenderer = new SvgRenderer { PcbTextLayout = trueType.Layout, Drills = drills.Artwork(style.ViewSide) };
-                await boardRenderer.RenderRealisticAsync(board, output, options, style, cancellationToken);
-                // All PCB lettering is already vector geometry. Only schematics need a font embedding pass.
-                return ReadSvg(output);
-            }
-
-            default:
-                throw new InvalidOperationException("This file type is not supported by the Altium preview renderer.");
-        }
-
+        var schematic = new SchDocReader().Read(input);
+        schematic.FilePath = path.Replace('\\', '/');
+        schematic.FileName = Path.GetFileName(schematic.FilePath);
+        schematic.ProjectFileName = Path.GetFileName(project?.FilePath);
+        schematic.ProjectNetColors = project?.ReadNetColors();
+        var schematicRenderer = new SvgRenderer { SchematicFontEmScale = _fontEmbedder.GetSchematicEmScale };
+        await schematicRenderer.RenderAsync(schematic, output, PreviewOptions(), cancellationToken);
         return _fontEmbedder.EmbedUsedFonts(ReadSvg(output));
     }
+
+    public static string RenderBoardSvg(PcbDocument board, AltiumPreviewSide side, CancellationToken ct)
+    {
+        var style = new AltiumBoardColors(board).ForSide(ToPcbViewSide(side));
+        using var trueType = new AltiumPcbTrueTypeLayout(board);
+        var drills = new AltiumBoardDrills(board, mesh: false, ct);
+        var renderer = new SvgRenderer { PcbTextLayout = trueType.Layout, Drills = drills.Artwork(style.ViewSide) };
+        return renderer.RenderRealisticSvg(board, PreviewOptions(), style, ct);
+    }
+
+    private static RenderOptions PreviewOptions() => new() { Width = DefaultWidth, Height = DefaultHeight, AutoZoom = true };
 
     private static string ReadSvg(MemoryStream output)
     {

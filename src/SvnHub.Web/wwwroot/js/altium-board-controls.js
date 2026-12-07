@@ -70,7 +70,7 @@ export class BoardControls extends OrbitControls {
     #forward = new THREE.Vector3();
     inspectionPoint = null;
 
-    constructor(camera, canvas, assembly, components, board) {
+    constructor(camera, canvas, boardBody, components, board) {
         super(camera, canvas);
         this.mouseButtons.LEFT = THREE.MOUSE.PAN;
         this.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
@@ -82,7 +82,11 @@ export class BoardControls extends OrbitControls {
             pointer.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
             ray.setFromCamera(pointer, camera);
         };
-        const firstHit = () => ray.intersectObjects(assembly.children.filter(object => object.visible), true)[0];
+        // Both surface modes share this physical hull. Copper relief has no selection IDs.
+        const withComponents = [boardBody, components];
+        const firstHit = () => components.visible
+            ? ray.intersectObjects(withComponents, true)[0]
+            : ray.intersectObject(boardBody, true)[0];
         this.pick = event => {
             setRay(event.clientX, event.clientY);
             return firstHit();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from '../src/SvnHub.Web/wwwroot/lib/three/three.module.min.js';
+import { boardBody } from '../src/SvnHub.Web/wwwroot/js/altium-board-3d.js';
 import { BoardControls, fitBoardClipPlanes } from '../src/SvnHub.Web/wwwroot/js/altium-board-controls.js';
 import { detailRects } from '../src/SvnHub.Web/wwwroot/js/altium-board-surface.js';
 
@@ -71,6 +72,45 @@ function cameraAt(point, degrees, side) {
     camera.updateMatrixWorld();
     return camera;
 }
+
+test('both display modes pick the physical hull, open slots, nested islands and visible components', () => {
+    const canvas = new EventTarget();
+    canvas.style = {};
+    canvas.getRootNode = () => canvas;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, ...pixels });
+    const square = radius => [[-radius, -radius], [radius, -radius], [radius, radius], [-radius, radius]];
+    const data = { ...board, profile: [square(2), square(6), square(4)],
+        holes: [{ position: [0, 0], diameter: 0.5, kind: 3, rotation: 0, plated: true }],
+        coreColor: 0, platingColor: 0 };
+    const hull = boardBody(data)([0, 1].map(() => ({ material: new THREE.MeshBasicMaterial() })));
+    const components = new THREE.Group();
+    const chip = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    chip.position.set(3, 0, board.thickness + 0.5);
+    components.add(chip);
+    components.updateMatrixWorld(true);
+    const camera = cameraAt(new THREE.Vector3(0, 0, board.thickness), 0, 1);
+    const controls = new BoardControls(camera, canvas, hull, components, data);
+    const pick = x => {
+        const screen = new THREE.Vector3(x, 0, board.thickness).project(camera);
+        return controls.pick({ clientX: (1 + screen.x) * pixels.width / 2, clientY: pixels.height / 2 });
+    };
+    try {
+        for (const visible of [true, false]) {
+            hull.visible = visible;
+            components.visible = true;
+            assert.equal(pick(0), undefined); // drill in the inner island
+            assert.equal(pick(3).object, chip); // component over the slot
+            assert.equal(pick(1).point.z, Math.fround(board.thickness));
+            assert.equal(pick(5).point.z, Math.fround(board.thickness));
+            components.visible = false;
+            assert.equal(pick(3), undefined);
+        }
+        const ray = new THREE.Raycaster(new THREE.Vector3(3, 0, 0.8), new THREE.Vector3(1, 0, 0));
+        assert.equal(ray.intersectObject(hull, true)[0].distance, 1);
+    } finally {
+        controls.dispose();
+    }
+});
 
 test('zoom at an off-centre open drill reaches the same depth with different orbit targets', () => {
     const canvas = new EventTarget();

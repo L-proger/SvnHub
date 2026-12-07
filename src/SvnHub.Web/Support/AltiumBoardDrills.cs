@@ -141,30 +141,7 @@ internal sealed class AltiumBoardDrills
         if (exposed.IsEmpty) return true;
         using var covered = bore.Op(exposed, SKPathOp.Difference);
         if (covered.IsEmpty) return null;
-        // Preserve all line vertices and flatten only curves for Three.js triangulation.
-        var rings = new List<List<double[]>>();
-        using var iterator = covered.CreateRawIterator();
-        var p = new SKPoint[4];
-        void Point(SKPoint v) => rings[^1].Add([v.X, -v.Y]);
-        for (var verb = iterator.Next(p); verb != SKPathVerb.Done; verb = iterator.Next(p))
-        {
-            if (verb == SKPathVerb.Move) { rings.Add([]); Point(p[0]); }
-            else if (verb == SKPathVerb.Line) Point(p[1]);
-            else if (verb is SKPathVerb.Conic or SKPathVerb.Quad or SKPathVerb.Cubic)
-            {
-                using var segment = new SKPathBuilder();
-                segment.MoveTo(p[0]);
-                if (verb == SKPathVerb.Conic) segment.ConicTo(p[1], p[2], iterator.ConicWeight());
-                else if (verb == SKPathVerb.Quad) segment.QuadTo(p[1], p[2]);
-                else segment.CubicTo(p[1], p[2], p[3]);
-                using var curve = segment.Detach();
-                using var measure = new SKPathMeasure(curve, false, 16);
-                const int steps = 16;
-                for (int i = 1; i < steps; i++) Point(measure.GetPosition(measure.Length * i / steps));
-                Point(p[verb == SKPathVerb.Cubic ? 3 : 2]);
-            }
-        }
-        return rings;
+        return AltiumBoardProfile.ReadRings(covered);
     }
 
     private sealed class Mask

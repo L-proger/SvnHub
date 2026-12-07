@@ -233,6 +233,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         componentsToggle.parentElement.hidden = stage.hidden;
         geometryToggle.parentElement.hidden = stage.hidden;
         frame.hidden = mode === '3d';
+        stage.dispatchEvent(new Event('board-mode-change'));
         if (mode === '2d') {
             status.hidden = true;
             showSvg();

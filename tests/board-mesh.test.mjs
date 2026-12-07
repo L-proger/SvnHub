@@ -70,6 +70,36 @@ test('a drilled copper rim carries the barrel normals through clipping', () => {
     assert.ok(rim >= 32 && clipped >= 2 && straight >= 2);
 });
 
+test('physical profile nesting, overlapping drills and partial mask caps keep their fill rules', () => {
+    const rect = (left, bottom, right, top) => [[left, bottom], [right, bottom], [right, top], [left, top]];
+    const tented = rect(1, 1, 4, 4);
+    const edgeBore = rect(8, 2, 9.5, 3); // extends across a milled edge
+    const layer = {
+        profile: [rect(0, 0, 10, 10), rect(6, 1, 9, 4), rect(7, 2, 8, 3)],
+        mask: [{ path: 'M0 0H10V10H0Z' }], copper: [], silk: [], openings: [], copperMm: 0.035, maskMm: 0.01
+    };
+    const meshes = triangulateBoardSide(paths, polygons, {
+        layer,
+        bores: [
+            { ring: tented, cap: [tented, rect(2, 2, 3, 3)] },
+            { ring: rect(3, 1, 5, 4).reverse() },
+            { ring: edgeBore, cap: [edgeBore] }
+        ]
+    });
+    function area(name) {
+        const { positions, indices } = meshes.find(mesh => mesh.name === name);
+        let sum = 0;
+        for (let i = 0; i < indices.length; i += 3) {
+            const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+            sum += ((positions[b] - positions[a]) * (positions[c + 1] - positions[a + 1])
+                - (positions[c] - positions[a]) * (positions[b + 1] - positions[a + 1])) / 2;
+        }
+        return sum;
+    }
+    assert.equal(area('core'), 100 - 9 + 1 - 12 - 0.5);
+    assert.equal(area('mask'), area('core') + 9 - 1 + 0.5);
+});
+
 test('rounded copper and mask walls use arc normals without changing the mesh', () => {
     const outline = [{ path: 'M-6 -6H6V6H-6Z' }];
     const steps = 8, radius = 0.4;

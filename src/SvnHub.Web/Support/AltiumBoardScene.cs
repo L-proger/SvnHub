@@ -1,9 +1,6 @@
-using System.Text;
-using OriginalCircuit.Altium;
 using OriginalCircuit.Altium.Models.Pcb;
 using OriginalCircuit.Altium.Rendering;
 using OriginalCircuit.Altium.Rendering.Svg;
-using OriginalCircuit.Altium.Serialization.Readers;
 using OriginalCircuit.Eda.Primitives;
 using OriginalCircuit.Eda.Rendering;
 
@@ -13,13 +10,11 @@ public static class AltiumBoardScene
 {
     public const string ContentType = "application/vnd.svnhub.board+json";
 
-    public static async Task<object> BuildAsync(byte[] bytes, long revision, CancellationToken ct)
+    public static Task<object> BuildAsync(byte[] bytes, long revision, CancellationToken ct) =>
+        Task.FromResult(Build(AltiumBoardCache.Read(bytes, ct), revision, ct));
+
+    internal static object Build(PcbDocument board, long revision, CancellationToken ct)
     {
-        using var input = new MemoryStream(bytes, writable: false);
-        var board = new PcbDocReader(new AltiumReaderOptions
-        {
-            ReadEmbeddedPayloads = false
-        }).Read(input, ct);
         var bounds = board.GetBoardBounds();
         if (bounds.Width <= Coord.Zero || bounds.Height <= Coord.Zero)
             throw new InvalidDataException("The board has no usable outline or geometry.");
@@ -30,9 +25,11 @@ public static class AltiumBoardScene
         using var trueType = new AltiumPcbTrueTypeLayout(board);
         var colors = new AltiumBoardColors(board);
         var drills = new AltiumBoardDrills(board, mesh: true, ct);
+        var milling = PcbBoardMilling.Read(board);
+        var outline = board.GetBoardOutline();
         var core = colors.Core;
         var stack = board.GetStackup();
-        async Task<object> Surface(PcbViewSide side)
+        object Surface(PcbViewSide side)
         {
             var style = colors.ForSide(side);
             var paints = new Dictionary<uint, string>();
@@ -51,20 +48,18 @@ public static class AltiumBoardScene
             style.FinishColor = Material("copper", style.FinishColor);
             style.HoleColor = Material("drill", style.HoleColor);
             var background = Material("background", EdaColor.FromRgb(255, 255, 255));
-            using var svg = new MemoryStream();
             // Vector coordinate precision, independent of the browser's texture size.
             var options = new RenderOptions { Width = 8192, Height = 8192, BackgroundColor = background };
             var renderer = new SvgRenderer
             {
                 PaintByRgb = paints, PcbTextLayout = trueType.Layout,
-                Drills = drills.Artwork(side), IncludeContourNormals = true
+                Drills = drills.Artwork(side), IncludeContourNormals = true, Milling = milling
             };
-            await renderer.RenderRealisticAsync(board, svg, options, style, ct);
             var copperMm = stack?.ForLayer(side == PcbViewSide.Top ? 1 : 32)?.ThicknessMm;
             var maskMm = stack?.ForLayer(side == PcbViewSide.Top ? 37 : 38)?.ThicknessMm;
             return new
             {
-                artwork = Encoding.UTF8.GetString(svg.GetBuffer(), 0, (int)svg.Length),
+                artwork = renderer.RenderRealisticSvg(board, options, style, ct),
                 maskOpacity = colors.SolderMaskOpacity(side),
                 copperMm = copperMm is > 0 ? copperMm.Value : 0.035,
                 maskMm = maskMm is > 0 ? maskMm.Value : 0.015
@@ -106,11 +101,10 @@ public static class AltiumBoardScene
             width = bounds.Width.ToMm(), height = bounds.Height.ToMm(),
             hasStackThickness = thickness is > 0,
             thickness = thickness is > 0 ? thickness.Value : 1.6,
-            outline = board.GetBoardOutline().Select(Point), cutouts = board.Regions.OfType<PcbRegion>()
-                .Where(r => r.IsBoardCutout == true && r.Outline.Count >= 3).Select(r => r.Outline.Select(Point)),
+            hasOutline = outline.Count >= 3, profile = AltiumBoardProfile.Build(outline, bounds, milling, ct),
             holes = drills.Holes, bodies, revision, missing, coreColor = (core.R << 16) | (core.G << 8) | core.B,
             platingColor = (colors.Finish.R << 16) | (colors.Finish.G << 8) | colors.Finish.B,
-            top = await Surface(PcbViewSide.Top), bottom = await Surface(PcbViewSide.Bottom)
+            top = Surface(PcbViewSide.Top), bottom = Surface(PcbViewSide.Bottom)
         };
     }
 

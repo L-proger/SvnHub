@@ -38,6 +38,7 @@ public sealed class SvgRenderer : IRenderer
 
     /// <inheritdoc cref="SvgRenderContext.IncludeContourNormals"/>
     public bool IncludeContourNormals { get; init; }
+    public PcbBoardMilling? Milling { get; init; }
 
     /// <inheritdoc />
     public async ValueTask RenderAsync(
@@ -104,9 +105,18 @@ public sealed class SvgRenderer : IRenderer
         PcbRealisticStyle? style = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(output);
+        var svg = RenderRealisticSvg(document, options, style, cancellationToken);
+        await using var writer = new StreamWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+        await writer.WriteAsync(svg.AsMemory(), cancellationToken);
+    }
 
+    /// <summary>Renders a PCB side directly to a standalone SVG document string.</summary>
+    public string RenderRealisticSvg(PcbDocument document, RenderOptions? options = null,
+        PcbRealisticStyle? style = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        cancellationToken.ThrowIfCancellationRequested();
         options ??= new RenderOptions();
         var s = style ?? new PcbRealisticStyle();
 
@@ -128,6 +138,7 @@ public sealed class SvgRenderer : IRenderer
         new PcbRealisticRenderer(transform, s, bgArgb)
         {
             ExternalDrills = Drills is not null,
+            Milling = Milling,
             PaintTrueType = PcbTextLayout is null ? null : (text, color) =>
             {
                 foreach (var glyph in PcbTextLayout(text, text.Text))
@@ -146,9 +157,8 @@ public sealed class SvgRenderer : IRenderer
         if (PcbTextLayout is null && document.AdditionalStreams?.ContainsKey("EmbeddedFonts6/Data") == true)
             ctx.EmbedFonts(new PcbEmbeddedFonts(document).Read);
 
-        using var buffer = new MemoryStream();
-        ctx.WriteTo(buffer);
-        await output.WriteAsync(buffer.ToArray(), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ctx.ToSvgString(includeDeclaration: true);
     }
 
     /// <summary>Renders a whole PCB document (board) as a photorealistic 2D SVG to a file.</summary>

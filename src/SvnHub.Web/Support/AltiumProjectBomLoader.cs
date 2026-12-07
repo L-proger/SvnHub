@@ -1,4 +1,5 @@
 using OriginalCircuit.Altium.Models.Project;
+using OriginalCircuit.Altium.Models.Pcb;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Altium.Serialization.Readers;
 using SvnHub.App.Services;
@@ -145,6 +146,11 @@ public sealed class AltiumProjectBomLoader
 
     public async Task<IReadOnlyList<AltiumProjectFile>> ListDocumentsAsync(
         string repoLocalPath, Guid repoId, Guid userId, string projectPath, long revision,
+        long maxFileBytes, CancellationToken cancellationToken) =>
+        (await ReadDocumentsAsync(repoLocalPath, repoId, userId, projectPath, revision, maxFileBytes, cancellationToken)).Files;
+
+    private async Task<(AltiumProject Manifest, IReadOnlyList<AltiumProjectFile> Files)> ReadDocumentsAsync(
+        string repoLocalPath, Guid repoId, Guid userId, string projectPath, long revision,
         long maxFileBytes, CancellationToken cancellationToken)
     {
         var access = _access.CreateEvaluationContext(userId);
@@ -185,18 +191,22 @@ public sealed class AltiumProjectBomLoader
             }
             files.Add(new AltiumProjectFile(name, availablePath));
         }
-        return files;
+        return (project, files);
     }
 
-    public async Task<object> LoadConnectionsAsync(string repoLocalPath, Guid repoId, Guid userId, string projectPath,
-        string boardPath, byte[] boardBytes, long revision, long maxFileBytes, CancellationToken ct)
+    public Task<object> LoadConnectionsAsync(string repoLocalPath, Guid repoId, Guid userId, string projectPath,
+        string boardPath, byte[] boardBytes, long revision, long maxFileBytes, CancellationToken ct) =>
+        LoadConnectionsAsync(repoLocalPath, repoId, userId, projectPath, boardPath, AltiumBoardCache.Read(boardBytes, ct),
+            boardBytes.LongLength, revision, maxFileBytes, ct);
+
+    internal async Task<object> LoadConnectionsAsync(string repoLocalPath, Guid repoId, Guid userId, string projectPath,
+        string boardPath, PcbDocument board, long boardSize, long revision, long maxFileBytes, CancellationToken ct)
     {
-        var files = await ListDocumentsAsync(repoLocalPath, repoId, userId, projectPath, revision, maxFileBytes, ct);
+        var (manifest, files) = await ReadDocumentsAsync(repoLocalPath, repoId, userId, projectPath, revision, maxFileBytes, ct);
         if (!files.Any(f => f.RepositoryFile == boardPath))
             throw new InvalidOperationException("The board is outside this project.");
-        var manifest = await ReadProjectManifestAsync(repoLocalPath, projectPath, revision, maxFileBytes, ct);
         var sheets = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        long total = boardBytes.LongLength;
+        long total = boardSize;
         foreach (var path in files.Select(f => f.RepositoryFile).OfType<string>().Distinct()
                      .Where(p => AltiumPreviewFileClassifier.GetKind(p) == AltiumPreviewKind.SchematicDocument))
         {
@@ -213,7 +223,7 @@ public sealed class AltiumProjectBomLoader
             return actual is not null && sheets.TryGetValue(actual, out var data)
                 ? (new MemoryStream(data, writable: false), actual) : (null, null);
         }, cancellationToken: ct);
-        return AltiumConnectionIndex.Build(hierarchy, boardBytes, ct);
+        return AltiumConnectionIndex.BuildIndex(hierarchy, board, ct);
     }
 
     private async IAsyncEnumerable<(string Path, AltiumProject Project)> FindReferencingProjectsAsync(

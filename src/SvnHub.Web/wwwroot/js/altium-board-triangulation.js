@@ -308,11 +308,25 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
             drillArcs.add(ring[i], ring[j], normals.subarray(2 * i, 2 * i + 2), normals.subarray(2 * j, 2 * j + 2));
         }
     }
-    const owned = [];
+    let owned = new Set();
     function keep(path) {
         if (!path) throw new Error('Could not resolve board contours.');
-        owned.push(path);
+        owned.add(path);
         return path;
+    }
+    // A boolean operation may return a borrowed input when there is nothing to
+    // clip. Only a newly allocated result escapes a temporary scope.
+    function withTemporaryPaths(build) {
+        const parent = owned;
+        owned = new Set();
+        try {
+            const result = build();
+            if (owned.delete(result)) parent.add(result);
+            return result;
+        } finally {
+            for (const path of owned) path.delete();
+            owned = parent;
+        }
     }
     const precision = 5; // 10 nm boolean grid in millimetres, well below the curve tolerance.
     const empty = keep(new Clipper.PathsD());
@@ -320,6 +334,38 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
     const intersect = (a, b) => a.size() && b.size() ? op(a, b, Clipper.ClipType.Intersection) : empty;
     const minus = (a, b) => a.size() && b.size() ? op(a, b, Clipper.ClipType.Difference) : a;
     const unite = (a, b) => op(a, b, Clipper.ClipType.Union);
+    function release(path) {
+        if (path !== empty && owned.delete(path)) path.delete();
+    }
+    function addRing(paths, ring) {
+        const path = Clipper.MakePathD(ring.flat());
+        try {
+            paths.push_back(path);
+        } finally {
+            path.delete();
+        }
+    }
+    function addFilled(paths, rings, fillRule) {
+        const normalized = Clipper.BooleanOpD(Clipper.ClipType.Union, fillRule, rings, empty, precision);
+        try {
+            for (let i = 0; i < normalized.size(); i++) {
+                const path = normalized.get(i);
+                paths.push_back(path);
+                path.delete();
+            }
+        } finally {
+            normalized.delete();
+        }
+    }
+    function addEvenOddContours(paths, contours) {
+        const rings = new Clipper.PathsD();
+        try {
+            for (const contour of contours) addRing(rings, contour);
+            addFilled(paths, rings, Clipper.FillRule.EvenOdd);
+        } finally {
+            rings.delete();
+        }
+    }
     function contours(paths, minimum = 3) {
         const rings = [];
         for (let i = 0; i < paths.size(); i++) {
@@ -339,7 +385,11 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
             subtract = false;
         const batch = new Clipper.PathsD();
         function flush() {
-            if (batch.size()) out = subtract ? minus(out, batch) : unite(out, batch);
+            if (batch.size()) {
+                const previous = out;
+                out = subtract ? minus(out, batch) : unite(out, batch);
+                if (out !== previous) release(previous);
+            }
             batch.clear();
         }
         try {
@@ -362,24 +412,8 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
                     )
                         throw new Error('Could not expand board stroke.');
                     if (r.transform) path.transform(...r.transform);
-                    for (const ring of flatten(path, arcs, r.arcSteps)) {
-                        const p = Clipper.MakePathD(ring.flat());
-                        rings.push_back(p);
-                        p.delete();
-                    }
-                    const normalized = Clipper.BooleanOpD(
-                        Clipper.ClipType.Union,
-                        r.evenOdd ? Clipper.FillRule.EvenOdd : Clipper.FillRule.NonZero,
-                        rings,
-                        empty,
-                        precision
-                    );
-                    for (let i = 0; i < normalized.size(); i++) {
-                        const p = normalized.get(i);
-                        batch.push_back(p);
-                        p.delete();
-                    }
-                    normalized.delete();
+                    for (const ring of flatten(path, arcs, r.arcSteps)) addRing(rings, ring);
+                    addFilled(batch, rings, r.evenOdd ? Clipper.FillRule.EvenOdd : Clipper.FillRule.NonZero);
                 } finally {
                     path.delete();
                     rings.delete();
@@ -391,7 +425,26 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
             batch.delete();
         }
     }
-    const polygon = (ring) => 'M' + ring.map((p) => p.join(' ')).join('L') + 'Z';
+    function drillPaths() {
+        const holes = keep(new Clipper.PathsD()), caps = keep(new Clipper.PathsD());
+        for (const { ring, cap } of bores) {
+            const hole = Clipper.MakePathD(ring.flat());
+            try {
+                // Round and square drills may have opposite windings. Each removes
+                // material, including where two drills overlap.
+                if (!Clipper.IsPositiveD(hole)) Clipper.ReversePathD(hole);
+                holes.push_back(hole);
+                if (cap?.length === 1 && cap[0] === ring) {
+                    caps.push_back(hole);
+                } else if (cap?.length) {
+                    addEvenOddContours(caps, cap);
+                }
+            } finally {
+                hole.delete();
+            }
+        }
+        return { holes, caps };
+    }
     const batches = new Map();
     function batch(name) {
         if (!batches.has(name)) batches.set(name, { name, positions: [], normals: [], indices: [], shoulder: name === 'mask' ? [] : null });
@@ -467,8 +520,8 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
     // Clipper orients outer contours counterclockwise and holes clockwise. Cut
     // the sheet's perimeter at the same shoulder stations as its top face.
     // Clipping open lines also avoids building walls along internal partitions.
-    function boundary(paths) {
-        return contours(paths).map((ring) => [...ring, ring[0]]);
+    function boundary(rings) {
+        return rings.map((ring) => [...ring, ring[0]]);
     }
     function clipLines(lines, area, type) {
         const clip = new Clipper.ClipperD(precision);
@@ -486,36 +539,49 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
         }
     }
     try {
-        const board = minus(region(layer.board), region(layer.cutouts));
-        const holes = region(bores.map((b) => ({ path: polygon(b.ring) })));
+        const { holes, caps } = drillPaths();
+        const board = withTemporaryPaths(() => {
+            if (layer.profile) {
+                const profile = keep(new Clipper.PathsD());
+                addEvenOddContours(profile, layer.profile);
+                return profile;
+            }
+            return minus(region(layer.board), region(layer.cutouts));
+        });
         const solid = minus(board, holes);
+        // A tent closes only the part of its bore inside the finished profile.
+        const sheet = caps.size() ? withTemporaryPaths(() => minus(board, minus(holes, caps))) : solid;
+        if (board !== solid && board !== sheet) release(board);
+        release(holes);
+        release(caps);
         const copperArcs = new WallArcs(), openingArcs = new WallArcs();
-        const copper = intersect(region(layer.copper, copperArcs), solid);
+        const copper = withTemporaryPaths(() => intersect(region(layer.copper, copperArcs), solid));
         const copperMm = layer.copperMm,
             maskMm = layer.maskMm;
-        const caps = region(
-            bores.filter((b) => b.cap?.length).map((b) => ({ path: b.cap.map(polygon).join(''), evenOdd: true }))
-        );
-        const sheet = unite(solid, caps);
-        const mask = intersect(minus(region(layer.mask), region(layer.openings, openingArcs)), sheet);
-        const silk = intersect(region(layer.silk), sheet);
+        const mask = withTemporaryPaths(() => intersect(minus(region(layer.mask), region(layer.openings, openingArcs)), sheet));
+        const silk = withTemporaryPaths(() => intersect(region(layer.silk), sheet));
+        if (sheet !== solid) release(sheet);
         // Silk shares the height of its supporting face. Partition just that
         // face to avoid coplanar triangles; preserve the backing below the mask.
         function printedFace(area, name, profile, ink, bandMidHeight) {
             face(minus(area, ink), name, profile, bandMidHeight);
             face(intersect(area, ink), 'silk', profile, bandMidHeight);
         }
-        const inkInOpenings = minus(silk, mask);
-        printedFace(minus(solid, copper), 'core', flat(0), inkInOpenings);
-        printedFace(copper, 'copper', flat(copperMm), inkInOpenings);
-        wallStrips(boundary(copper), 'copper', flat(copperMm), 0, copperArcs);
+        withTemporaryPaths(() => {
+            const inkInOpenings = minus(silk, mask);
+            printedFace(minus(solid, copper), 'core', flat(0), inkInOpenings);
+            printedFace(copper, 'copper', flat(copperMm), inkInOpenings);
+        });
+        release(solid);
+        const copperRings = contours(copper);
+        wallStrips(boundary(copperRings), 'copper', flat(copperMm), 0, copperArcs);
 
         // A continuous mask sheet over the union of the copper, including its
         // tented drill depressions. Model the unknown cured shoulder by a smooth
         // profile with equal lateral reach on both sides of the artwork edge.
         const width = maskShoulderWidthMm;
         const weight = maskEdgeWeight(copperMm, maskMm);
-        const nearest = edgeDistance(contours(copper), width / 2 + 0.002, (x, y, a, b, nx, ny) =>
+        const nearest = edgeDistance(copperRings, width / 2 + 0.002, (x, y, a, b, nx, ny) =>
             drillArcs.forEdge(x, y, a, b, nx, ny) ?? copperArcs.forEdge(x, y, a, b, nx, ny));
         const shoulderHeight = t => maskMm + copperMm * (1 - maskDrop(t, weight));
         const slope = side => (x, y) => {
@@ -530,17 +596,17 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
         const offsetCopper = distance => keep(Clipper.InflatePathsD(
             copper, distance, Clipper.JoinType.Round, Clipper.EndType.Polygon, 2, precision, 0.001));
         const plateau = offsetCopper(-width / 2);
-        printedFace(intersect(mask, plateau), 'mask', flat(maskMm + copperMm), silk);
+        withTemporaryPaths(() => printedFace(intersect(mask, plateau), 'mask', flat(maskMm + copperMm), silk));
         let edges = keep(new Clipper.PathsD());
-        for (const line of boundary(mask)) {
-            const path = Clipper.MakePathD(line.flat());
-            edges.push_back(path);
-            path.delete();
-        }
+        for (const line of boundary(contours(mask))) addRing(edges, line);
         function cutEdge(area, profile, baseZ) {
-            const inside = clipLines(edges, area, Clipper.ClipType.Intersection);
-            wallStrips(contours(inside, 2), 'mask', profile, baseZ, openingArcs);
+            const previousEdges = edges;
+            withTemporaryPaths(() => {
+                const inside = clipLines(edges, area, Clipper.ClipType.Intersection);
+                wallStrips(contours(inside, 2), 'mask', profile, baseZ, openingArcs);
+            });
             edges = clipLines(edges, area, Clipper.ClipType.Difference);
+            release(previousEdges);
         }
         cutEdge(plateau, flat(maskMm + copperMm), copperMm);
         let previous = plateau;
@@ -552,23 +618,25 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
             const expanded = fraction === 0.5 ? copper : offsetCopper((fraction - 0.5) * width);
             const profile = slope(overCopper ? -1 : 1);
             const height = shoulderHeight(fraction);
-            printedFace(intersect(mask, minus(expanded, previous)), 'mask', profile, silk, (previousHeight + height) / 2);
+            withTemporaryPaths(() =>
+                printedFace(intersect(mask, minus(expanded, previous)), 'mask', profile, silk, (previousHeight + height) / 2));
             cutEdge(expanded, profile, overCopper ? copperMm : 0);
+            if (previous !== copper) release(previous);
             previous = expanded;
             previousHeight = height;
         }
-        printedFace(minus(mask, previous), 'mask', flat(maskMm), silk);
+        withTemporaryPaths(() => printedFace(minus(mask, previous), 'mask', flat(maskMm), silk));
         wallStrips(contours(edges, 2), 'mask', flat(maskMm), 0, openingArcs);
-        return [...batches.values()]
-            .filter((b) => b.indices.length)
-            .map((b) => ({
-                name: b.name,
-                positions: new Float32Array(b.positions),
-                normals: new Float32Array(b.normals),
-                indices: new Uint32Array(b.indices),
-                shoulder: b.shoulder && new Int16Array(b.shoulder)
-            }));
     } finally {
         for (const path of owned) path.delete();
     }
+    return [...batches.values()]
+        .filter((b) => b.indices.length)
+        .map((b) => ({
+            name: b.name,
+            positions: new Float32Array(b.positions),
+            normals: new Float32Array(b.normals),
+            indices: new Uint32Array(b.indices),
+            shoulder: b.shoulder && new Int16Array(b.shoulder)
+        }));
 }

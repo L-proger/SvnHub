@@ -1,4 +1,3 @@
-using OriginalCircuit.Altium;
 using OriginalCircuit.Altium.Connectivity;
 using OriginalCircuit.Altium.Models.Pcb;
 using OriginalCircuit.Altium.Models.Project;
@@ -21,17 +20,13 @@ internal static class AltiumConnectionIndex
         int[]? Pads = null, bool Round = false);
     private sealed record PartInfo(string Name, string? Footprint, string? Value);
 
-    public static object Build(ProjectHierarchy hierarchy, byte[] bytes, CancellationToken ct)
-    {
-        using var stream = new MemoryStream(bytes, writable: false);
-        var board = new PcbDocReader(new AltiumReaderOptions { ReadEmbeddedPayloads = false }).Read(stream, ct);
-        return BuildIndex(hierarchy, board, ct);
-    }
+    public static object BuildBoard(PcbDocument board, CancellationToken ct) =>
+        BuildIndex(ProjectHierarchy.Build(null, [], null, ct), board, ct);
 
     public static object BuildDocument(string path, byte[] bytes, CancellationToken ct)
     {
         if (AltiumPreviewFileClassifier.GetKind(path) == AltiumPreviewKind.PcbDocument)
-            return Build(ProjectHierarchy.Build(null, [], null, ct), bytes, ct);
+            return BuildBoard(AltiumBoardCache.Read(bytes, ct), ct);
 
         using var stream = new MemoryStream(bytes, writable: false);
         var sheet = new SchDocReader().Read(stream, ct);
@@ -40,7 +35,7 @@ internal static class AltiumConnectionIndex
         return BuildIndex(ProjectHierarchy.Build(null, [sheet], null, ct), null, ct);
     }
 
-    private static object BuildIndex(ProjectHierarchy hierarchy, PcbDocument? board, CancellationToken ct)
+    public static object BuildIndex(ProjectHierarchy hierarchy, PcbDocument? board, CancellationToken ct)
     {
         var netlist = ProjectNetlistBuilder.Build(hierarchy, cancellationToken: ct);
         var components = board?.Components.Cast<PcbComponent>().ToArray() ?? [];

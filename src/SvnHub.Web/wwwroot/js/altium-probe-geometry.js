@@ -1,6 +1,8 @@
 // All three views pick against the same source primitives. Coordinates are in sheet
 // viewBox units for schematics and millimetres, Y down, for both board views.
-export const selectionColors = { primary: '#ff8c14', related: '#00a3c4' };
+export const selectionColors = { primary: '#ff8c14', boardNet: '#e7c449', schematicNet: '#00a3c4' };
+// Display-space brightness of the board behind an active selection.
+export const boardSelectionBrightness = 0.62;
 
 export function geometry(shape) {
     const [x, y, x2, y2] = shape.points;

@@ -1,7 +1,7 @@
-import { geometry, onPick, pick, selectionColors } from './altium-probe-geometry.js';
+import { boardSelectionBrightness, geometry, isOnBoardLayer, onPick, pick, selectionColors } from './altium-probe-geometry.js';
 
 const ns = 'http://www.w3.org/2000/svg';
-const { primary, related } = selectionColors;
+const { primary, boardNet, schematicNet } = selectionColors;
 
 function drawSymbolSections(group, sections) {
     const doc = group.ownerDocument;
@@ -70,6 +70,9 @@ async function openInspector(root) {
     const boardIndices = new Map(data.pcb.map((s,i) => [s,i]));
     const components = new Map(data.pcb.filter(s => s.kind === 'component').map(s => [s.component,s]));
     const overlays = new Map();
+    let boardLayer = 1;
+    let boardSelection = { entries: [], component: -1 };
+    let drawn2d, drawn3d;
     const name = id => data.parts[id]?.name ?? '';
     function label(s) {
         if (s.kind === 'component') return name(s.component);
@@ -98,6 +101,8 @@ async function openInspector(root) {
                 }
             }
         }
+        boardSelection = { entries: entries(data.pcb, true),
+            component: selected?.shape.kind === 'component' ? selected.component : -1 };
         refresh();
     }
 
@@ -108,7 +113,7 @@ async function openInspector(root) {
             return s.component === selected.component && (s.kind === 'component' || (board && s.kind === 'pad')) ? primary : null;
         if (s.kind === 'pin' && s.pads?.some(id => selected.padIds.has(id))) return primary;
         if (board && s.kind === 'pad' && selected.padIds.has(boardIndices.get(s))) return primary;
-        if (s.net >= 0 && s.net === (board ? selected.pcbNet : selected.schNet)) return related;
+        if (s.net >= 0 && s.net === (board ? selected.pcbNet : selected.schNet)) return board ? boardNet : schematicNet;
         return null;
     }
 
@@ -135,6 +140,10 @@ async function openInspector(root) {
         const group = overlays.get(frame);
         if (!group) return;
         const board = frame === pcbFrame;
+        if (board) {
+            const artwork = group.ownerDocument.getElementById('board-artwork');
+            if (artwork) artwork.style.filter = boardSelection.entries.length ? `brightness(${boardSelectionBrightness})` : '';
+        }
         const frag = group.ownerDocument.createDocumentFragment();
         const primaryGroup = group.ownerDocument.createElementNS(ns, 'g');
         if (!board && selected?.shape.kind === 'component' && items.length) {
@@ -182,18 +191,29 @@ async function openInspector(root) {
             const shape = pick(board ? data.pcb : sheet.shapes, p.x,p.y, 3 / Math.hypot(matrix.a,matrix.b),board ? layer : 0);
             choose(shape, board);
         });
-        draw(frame, entries(board ? data.pcb : sheet.shapes, board));
+        if (board) {
+            boardLayer = layer;
+            drawn2d = undefined;
+            updateBoardHighlight();
+        } else {
+            draw(frame, entries(sheet.shapes, false));
+        }
     }
 
-    function boardHighlight(items) {
-        stage?.dispatchEvent(new CustomEvent('board-highlight', { detail: { entries: items,
-            component: selected?.shape.kind === 'component' ? selected.component : -1 } }));
+    function updateBoardHighlight() {
+        if (pcbFrame && !pcbFrame.hidden && drawn2d !== boardSelection && overlays.has(pcbFrame)) {
+            draw(pcbFrame, boardSelection.entries.filter(({ shape }) => isOnBoardLayer(shape, boardLayer)));
+            drawn2d = boardSelection;
+        }
+        if (stage && !stage.hidden && drawn3d !== boardSelection) {
+            stage.dispatchEvent(new CustomEvent('board-highlight', { detail: boardSelection }));
+            drawn3d = boardSelection;
+        }
     }
     function refresh() {
-        const pcb = entries(data.pcb,true), sch = entries(sheet?.shapes ?? [],false);
-        draw(pcbFrame,pcb);
+        const pcb = boardSelection.entries, sch = entries(sheet?.shapes ?? [],false);
+        updateBoardHighlight();
         draw(schFrame,sch);
-        boardHighlight(pcb);
         locate.hidden = !sch.length;
         clear.hidden = !selected;
         copy.hidden = !selected;
@@ -278,7 +298,11 @@ async function openInspector(root) {
         const shape = component >= 0 ? components.get(component) : Number.isFinite(x) ? pick(data.pcb,x,y,.035,layer,e.detail.componentsVisible) : null;
         choose(shape,true);
     });
-    stage?.addEventListener('board-probe-ready', () => boardHighlight(entries(data.pcb,true)));
+    stage?.addEventListener('board-mode-change', updateBoardHighlight);
+    stage?.addEventListener('board-probe-ready', () => {
+        drawn3d = undefined;
+        updateBoardHighlight();
+    });
     for (const frame of [schFrame,pcbFrame].filter(Boolean)) {
         frame.addEventListener('load', () => attach(frame,frame === pcbFrame));
     }

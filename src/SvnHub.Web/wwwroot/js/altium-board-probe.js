@@ -2,7 +2,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { isOnBoardLayer, onPick } from './altium-probe-geometry.js';
 import { componentShell, selectionAnimation } from './altium-board-selection.js';
 
-export function attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, phase, pick) {
+export function attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, phase, pick, selectionActive) {
     const lifecycle = new AbortController();
     const animate = selectionAnimation(stage, phase, render, lifecycle.signal);
     const canvas = stage.querySelector('canvas');
@@ -16,7 +16,7 @@ export function attachBoardProbe(stage, camera, highlights, components, data, su
         stage.dispatchEvent(new CustomEvent('board-pick', { detail }));
     }, lifecycle.signal);
 
-    let shell;
+    let shell, lastEntries, hasSweep = false;
     function clearShell() {
         if (!shell) return;
         highlights.remove(shell);
@@ -28,6 +28,7 @@ export function attachBoardProbe(stage, camera, highlights, components, data, su
     }
     stage.addEventListener('board-highlight', e => {
         const { entries, component } = e.detail;
+        selectionActive.value = entries.length > 0;
         clearShell();
         if (component >= 0) {
             const bounds = new THREE.Box3();
@@ -38,9 +39,15 @@ export function attachBoardProbe(stage, camera, highlights, components, data, su
                 highlights.add(shell);
             }
         }
-        const topSweep = surfaces[0].setSelection(entries.filter(({ shape }) => isOnBoardLayer(shape, 1)));
-        const bottomSweep = surfaces[1].setSelection(entries.filter(({ shape }) => isOnBoardLayer(shape, 32)));
-        animate(Boolean(shell || topSweep || bottomSweep));
+        // Loading STEP bodies can change the selected component's shell while
+        // its pads and traces keep the same selection textures.
+        if (entries !== lastEntries) {
+            const topSweep = surfaces[0].setSelection(entries.filter(({ shape }) => isOnBoardLayer(shape, 1)));
+            const bottomSweep = surfaces[1].setSelection(entries.filter(({ shape }) => isOnBoardLayer(shape, 32)));
+            hasSweep = topSweep || bottomSweep;
+            lastEntries = entries;
+        }
+        animate(Boolean(shell || hasSweep));
         render();
     }, { signal: lifecycle.signal });
     stage.dispatchEvent(new Event('board-probe-ready'));

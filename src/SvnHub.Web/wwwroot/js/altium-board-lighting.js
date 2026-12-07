@@ -408,24 +408,26 @@ const occlusionSampling = `
 `;
 
 const indirectOcclusion = `
-    vec3 worldN = inverseTransformDirection(normal, viewMatrix);
-    // Cosine-weighted fraction of the surface hemisphere above the board's XY plane.
-    // A vertical wall receives diffuse light from both hemispheres along its entire height.
-    float topWeight = clamp(0.5 * (1.0 + worldN.z), 0.0, 1.0);
-    float blocked = 0.0;
-    for (int i = 0; i < 8; i++) {
-        float a = (float(i) + 0.5) * 0.78539816;
-        vec2 dir = vec2(cos(a), sin(a));
-        float nearHorizon = horizon(dir, 0.40, topWeight);
-        float farHorizon = horizon(dir, 1.65, topWeight);
-        float facing = clamp(1.0 + dot(worldN.xy, dir) * 2.0, 0.0, 2.0);
-        blocked += facing * max(nearHorizon, 0.62 * farHorizon);
-    }
-    float visibility = clamp(1.0 - 0.85 * blocked / 8.0, 0.18, 1.0);
-    reflectedLight.indirectDiffuse *= mix(1.0, visibility, pcbOcclusionStrength);
+    if (pcbOcclusionStrength > 0.0) {
+        vec3 worldN = inverseTransformDirection(normal, viewMatrix);
+        // Cosine-weighted fraction of the surface hemisphere above the board's XY plane.
+        // A vertical wall receives diffuse light from both hemispheres along its entire height.
+        float topWeight = clamp(0.5 * (1.0 + worldN.z), 0.0, 1.0);
+        float blocked = 0.0;
+        for (int i = 0; i < 8; i++) {
+            float a = (float(i) + 0.5) * 0.78539816;
+            vec2 dir = vec2(cos(a), sin(a));
+            float nearHorizon = horizon(dir, 0.40, topWeight);
+            float farHorizon = horizon(dir, 1.65, topWeight);
+            float facing = clamp(1.0 + dot(worldN.xy, dir) * 2.0, 0.0, 2.0);
+            blocked += facing * max(nearHorizon, 0.62 * farHorizon);
+        }
+        float visibility = clamp(1.0 - 0.85 * blocked / 8.0, 0.18, 1.0);
+        reflectedLight.indirectDiffuse *= mix(1.0, visibility, pcbOcclusionStrength);
 
-    vec3 ray = reflect(-inverseTransformDirection(geometryViewDir, viewMatrix), worldN);
-    float reflectionBlock = pcbOcclusionStrength > 0.0 ? reflectionOcclusion(ray, worldN, material.roughness) : 0.0;
-    float specularVisibility = mix(1.0 - 0.82 * reflectionBlock, visibility, material.roughness);
-    reflectedLight.indirectSpecular *= mix(1.0, specularVisibility, pcbOcclusionStrength);
+        vec3 ray = reflect(-inverseTransformDirection(geometryViewDir, viewMatrix), worldN);
+        float reflectionBlock = reflectionOcclusion(ray, worldN, material.roughness);
+        float specularVisibility = mix(1.0 - 0.82 * reflectionBlock, visibility, material.roughness);
+        reflectedLight.indirectSpecular *= mix(1.0, specularVisibility, pcbOcclusionStrength);
+    }
 `;

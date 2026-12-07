@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using OriginalCircuit.Eda.Enums;
 using OriginalCircuit.Eda.Rendering;
@@ -18,6 +19,7 @@ public sealed class SvgRenderContext : IRenderContext
     private XElement _currentGroup;
     private readonly Stack<XElement> _groupStack = new();
     private int _clipId;
+    private int _artworkId;
     private readonly Dictionary<string, string> _pathIds = new(StringComparer.Ordinal);
     private uint? _monochrome;
 
@@ -723,6 +725,22 @@ public sealed class SvgRenderContext : IRenderContext
     }
 
     /// <inheritdoc />
+    public Action DrawReusableGroup(Action draw)
+    {
+        var id = $"artwork{++_artworkId}";
+        BeginGroup(id);
+        try
+        {
+            draw();
+        }
+        finally
+        {
+            EndGroup();
+        }
+        return () => Append(new XElement("use", new XAttribute("href", "#" + id)));
+    }
+
+    /// <inheritdoc />
     public void Translate(double dx, double dy)
     {
         AppendTransform($"translate({Fmt(dx)},{Fmt(dy)})");
@@ -764,10 +782,19 @@ public sealed class SvgRenderContext : IRenderContext
     /// Returns the complete SVG document as a string, including the xmlns attribute.
     /// </summary>
     /// <returns>The SVG document as a string.</returns>
-    public string ToSvgString()
+    public string ToSvgString() => ToSvgString(includeDeclaration: false);
+
+    /// <summary>Serializes the SVG, optionally including an XML declaration for standalone documents.</summary>
+    public string ToSvgString(bool includeDeclaration)
     {
-        var xml = _root.ToString();
-        return xml.Replace("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ");
+        var document = new StringBuilder();
+        if (includeDeclaration) document.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        int rootNameEnd = document.Length + "<svg".Length;
+        using (var writer = XmlWriter.Create(document, new XmlWriterSettings { OmitXmlDeclaration = true, Indent = true }))
+            _root.WriteTo(writer);
+        // The in-memory elements are unqualified. Declare their default namespace at the root.
+        document.Insert(rootNameEnd, " xmlns=\"http://www.w3.org/2000/svg\"");
+        return document.ToString();
     }
 
     /// <summary>

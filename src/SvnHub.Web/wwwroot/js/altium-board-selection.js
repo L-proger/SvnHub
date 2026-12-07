@@ -1,7 +1,24 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { selectionColors } from './altium-probe-geometry.js';
+import { boardSelectionBrightness, selectionColors } from './altium-probe-geometry.js';
 
 const sweepHalfWidth = 0.345;
+const dimLinear = new THREE.Color().setRGB(boardSelectionBrightness, boardSelectionBrightness,
+    boardSelectionBrightness, THREE.SRGBColorSpace).r;
+
+// The material output is linear at this point. Insert the dimming before
+// the selection tint and leave the background and selection meshes alone.
+export function applySelectionDimming(material, active) {
+    const previous = material.onBeforeCompile;
+    const key = material.customProgramCacheKey();
+    material.customProgramCacheKey = () => key + '/selection-dimming';
+    material.onBeforeCompile = function(shader, renderer) {
+        previous.call(this, shader, renderer);
+        shader.uniforms.dimBoardForSelection = active;
+        shader.fragmentShader = 'uniform bool dimBoardForSelection;\n' + shader.fragmentShader.replace(
+            '#include <tonemapping_fragment>', `#include <tonemapping_fragment>
+            if (dimBoardForSelection) gl_FragColor.rgb *= ${dimLinear};`);
+    };
+}
 
 export const sweepShader = `
     uniform float sweepPhase;

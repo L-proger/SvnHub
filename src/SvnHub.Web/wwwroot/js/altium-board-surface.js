@@ -18,7 +18,8 @@ const coverageStyle = `<style>
 function vectorImage(source) {
     const root = /<svg\b[^>]*>/.exec(source);
     const size = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(root[0]);
-    return { width: Number(size[1]), height: Number(size[2]), body: source.slice(root.index + root[0].length) };
+    const body = new Blob([source.slice(root.index + root[0].length)]);
+    return { width: Number(size[1]), height: Number(size[2]), body };
 }
 
 async function rasterize(vector, rect, resolution, colorSpace, anisotropy, style = '') {
@@ -52,24 +53,15 @@ const copperKernel = `
 // Bake the surface normal and BRDF parameters together on the GPU. Sampling a
 // small physical neighbourhood rounds the shoulder of the trace under the resist.
 // This runs once per tile, independent of camera motion and screen resolution.
-function bakeFinish(renderer, coverage, size, side, tileOriginMm, sideSign) {
-    const { width, height } = coverage.image;
-    const texelMm = new THREE.Vector2(size.x / width, size.y / height);
+function createFinishBaker(renderer, side, sideSign) {
     const radius = maskFlowRadius(side.copperMm);
-    const columns = Math.min(width, Math.max(1, Math.round(size.x / (0.75 * radius))));
-    const rows = Math.min(height, Math.max(1, Math.round(size.y / (0.75 * radius))));
-    const stepMm = new THREE.Vector2(size.x / columns, size.y / rows);
     const kernelScale = step => THREE.MathUtils.clamp(1.5 * radius / step, 1, 2);
     const vertexShader = 'varying vec2 p; void main(){p=uv; gl_Position=vec4(position.xy, 0., 1.);}';
     // Keep native X precision for the horizontal derivative. Only the filter's
     // sampling rows are needed for the second pass. Pack both results in RGBA8.
-    const horizontal = new THREE.WebGLRenderTarget(width, rows, {
-        depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
-    });
     const horizontalMaterial = new THREE.ShaderMaterial({
         uniforms: {
-            coverage: { value: coverage }, columns: { value: columns }, scale: { value: kernelScale(stepMm.x) },
-            lod: { value: Math.log2(Math.min(width / columns, height / rows)) }
+            coverage: { value: null }, columns: { value: 0 }, scale: { value: 0 }, lod: { value: 0 }
         },
         vertexShader,
         fragmentShader: `
@@ -95,16 +87,12 @@ function bakeFinish(renderer, coverage, size, side, tileOriginMm, sideSign) {
                 gl_FragColor = vec4(pack16(height), pack16(0.5 + 0.5 * slope));
             }`
     });
-    const target = new THREE.WebGLRenderTarget(width, height, {
-        depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
-        anisotropy: coverage.anisotropy
-    });
     const material = new THREE.ShaderMaterial({
         uniforms: {
-            coverage: { value: coverage }, sizeMm: { value: size },
-            tileOriginMm: { value: tileOriginMm }, sideSign: { value: sideSign },
-            horizontalCopper: { value: horizontal.texture }, rows: { value: rows },
-            scale: { value: kernelScale(stepMm.y) }, stepMm: { value: stepMm }, texelMm: { value: texelMm },
+            coverage: { value: null }, sizeMm: { value: new THREE.Vector2() },
+            tileOriginMm: { value: new THREE.Vector2() }, sideSign: { value: sideSign },
+            horizontalCopper: { value: null }, rows: { value: 0 }, scale: { value: 0 },
+            stepMm: { value: new THREE.Vector2() }, texelMm: { value: new THREE.Vector2() },
             thickness: { value: new THREE.Vector2(side.copperMm, side.maskMm) }
         },
         vertexShader,
@@ -158,23 +146,55 @@ function bakeFinish(renderer, coverage, size, side, tileOriginMm, sideSign) {
     });
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), horizontalMaterial);
     quad.frustumCulled = false;
-    const previous = renderer.getRenderTarget();
     const camera = new THREE.Camera();
-    try {
-        renderer.setRenderTarget(horizontal);
-        renderer.render(quad, camera);
-        quad.material = material;
-        renderer.setRenderTarget(target);
-        renderer.render(quad, camera);
-    } finally {
-        renderer.setRenderTarget(previous);
+
+    function bake(coverage, size, origin) {
+        const { width, height } = coverage.image;
+        const columns = Math.min(width, Math.max(1, Math.round(size.x / (0.75 * radius))));
+        const rows = Math.min(height, Math.max(1, Math.round(size.y / (0.75 * radius))));
+        const horizontal = new THREE.WebGLRenderTarget(width, rows, {
+            depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
+        });
+        const target = new THREE.WebGLRenderTarget(width, height, {
+            depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+            anisotropy: coverage.anisotropy
+        });
+        const x = horizontalMaterial.uniforms, y = material.uniforms;
+        x.coverage.value = y.coverage.value = coverage;
+        x.columns.value = columns;
+        x.scale.value = kernelScale(size.x / columns);
+        x.lod.value = Math.log2(Math.min(width / columns, height / rows));
+        y.horizontalCopper.value = horizontal.texture;
+        y.rows.value = rows;
+        y.scale.value = kernelScale(size.y / rows);
+        y.sizeMm.value.copy(size);
+        y.tileOriginMm.value.copy(origin);
+        y.stepMm.value.set(size.x / columns, size.y / rows);
+        y.texelMm.value.set(size.x / width, size.y / height);
+
+        const previous = renderer.getRenderTarget();
+        try {
+            quad.material = horizontalMaterial;
+            renderer.setRenderTarget(horizontal);
+            renderer.render(quad, camera);
+            quad.material = material;
+            renderer.setRenderTarget(target);
+            renderer.render(quad, camera);
+            return target;
+        } catch (error) {
+            target.dispose();
+            throw error;
+        } finally {
+            renderer.setRenderTarget(previous);
+            horizontal.dispose();
+            x.coverage.value = y.coverage.value = y.horizontalCopper.value = null;
+        }
+    }
+    return { bake, dispose() {
         horizontalMaterial.dispose();
-        horizontal.dispose();
         material.dispose();
         quad.geometry.dispose();
-        coverage.dispose();
-    }
-    return target;
+    } };
 }
 
 const tileBlendMargin = 0.06;
@@ -187,7 +207,7 @@ const selectionTint = uv => `
     if (hasSelection) {
         vec4 marker = texture2D(pcbSelection, ${uv});
         vec3 tint = mix(relatedTint, primaryTint, marker.r);
-        vec3 glintTint = mix(vec3(0.65, 0.96, 1.0), vec3(1.0, 0.91, 0.62), marker.r);
+        vec3 glintTint = mix(vec3(1.0, 0.96, 0.72), vec3(1.0, 0.91, 0.62), marker.r);
         tint = mix(tint, glintTint, marker.g * selectionGlint(marker.b));
         gl_FragColor.rgb = mix(gl_FragColor.rgb, tint, marker.a);
     }`;
@@ -266,20 +286,41 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
     const resolution = Math.min(2048, renderer.capabilities.maxTextureSize);
     const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const full = new THREE.Vector4(0, 0, 1, 1);
-    async function maps(rect) {
-        const [art, layers] = await Promise.all([
+    const baker = createFinishBaker(renderer, side, bottom ? -1 : 1);
+    async function maps(rect, isCurrent) {
+        const images = await Promise.allSettled([
             rasterize(artwork, rect, resolution, THREE.SRGBColorSpace, anisotropy),
             rasterize(artwork, rect, resolution, THREE.NoColorSpace, anisotropy, coverageStyle)
         ]);
-        const size = new THREE.Vector2(width * rect.z, height * rect.w);
-        const origin = new THREE.Vector2(width * (rect.x - 0.5), height * (rect.y - 0.5));
-        return [art, bakeFinish(renderer, layers, size, side, origin, bottom ? -1 : 1)];
+        const failure = images.find(image => image.status === 'rejected');
+        if (failure || (isCurrent && !isCurrent())) {
+            for (const image of images) image.value?.dispose();
+            if (failure) throw failure.reason;
+            return null;
+        }
+        const [art, layers] = images.map(image => image.value);
+        try {
+            const size = new THREE.Vector2(width * rect.z, height * rect.w);
+            const origin = new THREE.Vector2(width * (rect.x - 0.5), height * (rect.y - 0.5));
+            return [art, baker.bake(layers, size, origin)];
+        } catch (error) {
+            art.dispose();
+            throw error;
+        } finally {
+            layers.dispose();
+        }
     }
-    const [map, finish] = await maps(full);
+    let map, finish;
+    try {
+        [map, finish] = await maps(full);
+    } catch (error) {
+        baker.dispose();
+        throw error;
+    }
     const uniforms = {
         pcbSelection: { value: null }, hasSelection: { value: false },
         sweepPhase: phase, primaryTint: { value: new THREE.Color(selectionColors.primary) },
-        relatedTint: { value: new THREE.Color(selectionColors.related) },
+        relatedTint: { value: new THREE.Color(selectionColors.boardNet) },
         pcbFinish: { value: finish.texture }, detailArtwork: { value: map }, detailFinish: { value: finish.texture },
         detailRect: { value: new THREE.Vector4(0, 0, 0, 0) },
         nearArtwork: { value: map }, nearFinish: { value: finish.texture },
@@ -410,8 +451,11 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
                     const rect = request[i];
                     if (!rect || rect.equals(tile.rect.value)) continue;
                     try {
-                        const [art, target] = await maps(rect);
-                        if (wanted[i]?.equals(rect)) {
+                        const isCurrent = () => wanted[i]?.equals(rect);
+                        const result = await maps(rect, isCurrent);
+                        if (!result) break;
+                        const [art, target] = result;
+                        if (isCurrent()) {
                             release(tile);
                             tile.artwork.value = art;
                             tile.finish.value = target.texture;
@@ -433,6 +477,10 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
             busy = false;
         }
     }
+    function pauseDetail() {
+        // Cancel pending tiles while retaining the installed ones for the same view on return.
+        if (busy) wanted = tiles.map(tile => tile.target ? tile.rect.value.clone() : null);
+    }
     function detailForCamera(camera, z, focus) {
         const canvas = renderer.domElement;
         return detail(detailRects(camera, width, height, z, bottom, canvas.width, canvas.height, resolution, wanted, focus));
@@ -441,8 +489,9 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
         return [map, finish.texture, uniforms.pcbSelection.value,
             ...tiles.flatMap(tile => [tile.artwork.value, tile.finish.value])];
     }
-    return { material, textures, clearDetail: () => detail(), detailForCamera, setSelection, applySelection, dispose() {
+    return { material, textures, clearDetail: () => detail(), pauseDetail, detailForCamera, setSelection, applySelection, dispose() {
         wanted = [];
+        baker.dispose();
         tiles.forEach(release);
         uniforms.pcbSelection.value?.dispose();
         map.dispose();

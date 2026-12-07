@@ -11,7 +11,7 @@ const finishes = {
 
 // Consume the material groups of our own vector artwork. Keep the opening clip
 // itself; the objects redrawn inside that clip only composite the textured view.
-function layers(side, width, height, bottom) {
+function layers(side, width, height, bottom, profile) {
     const svg = new DOMParser().parseFromString(side.artwork.trim(), 'image/svg+xml');
     const box = svg.documentElement.viewBox.baseVal;
     const world = new DOMMatrix()
@@ -102,12 +102,13 @@ function layers(side, width, height, bottom) {
     const clip = mask?.querySelector('[clip-path]');
     const id = clip?.getAttribute('clip-path').match(/^url\(#(.+)\)$/)?.[1];
     return {
-        board: collect(group('substrate')),
+        profile,
+        board: profile ? [] : collect(group('substrate')),
         copper: collect(group('copper'), 'copper'),
         mask: collect(mask, 'mask', true),
         openings: collect(group(id), null, false, clip),
         silk: collect(group('silkscreen'), 'silk'),
-        cutouts: collect(group('cutouts')),
+        cutouts: profile ? [] : collect(group('cutouts')),
         palette,
         copperMm: side.copperMm,
         maskMm: side.maskMm
@@ -120,7 +121,7 @@ export async function buildMeshSurface(data, bores, surfaces, coating) {
     try {
         for (const [i, side] of [data.top, data.bottom].entries()) {
             const bottom = i === 1;
-            const layer = layers(side, data.width, data.height, bottom);
+            const layer = layers(side, data.width, data.height, bottom, data.profile);
             const meshes = await new Promise((resolve, reject) => {
                 worker.onerror = (e) => reject(new Error(e.message));
                 worker.onmessage = ({ data }) =>

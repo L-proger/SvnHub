@@ -24,6 +24,7 @@ public sealed class FileModel : PageModel
     private readonly SettingsService _settings;
     private readonly SvnHubOptions _options;
     private readonly AltiumPreviewRenderer _altiumPreview;
+    private readonly AltiumBoardCache _altiumBoards;
     private readonly AltiumProjectBomLoader _altiumProjects;
     private readonly InteractiveBomHtmlBuilder _interactiveBomHtml;
     private readonly RepositoryExternalReferenceService _externalReferences;
@@ -37,6 +38,7 @@ public sealed class FileModel : PageModel
         SettingsService settings,
         SvnHubOptions options,
         AltiumPreviewRenderer altiumPreview,
+        AltiumBoardCache altiumBoards,
         AltiumProjectBomLoader altiumProjects,
         InteractiveBomHtmlBuilder interactiveBomHtml,
         RepositoryExternalReferenceService externalReferences)
@@ -49,6 +51,7 @@ public sealed class FileModel : PageModel
         _settings = settings;
         _options = options;
         _altiumPreview = altiumPreview;
+        _altiumBoards = altiumBoards;
         _altiumProjects = altiumProjects;
         _interactiveBomHtml = interactiveBomHtml;
         _externalReferences = externalReferences;
@@ -679,30 +682,34 @@ public sealed class FileModel : PageModel
                     BuildFileTooLargeMessage(fileSize, maxServeBytes));
             }
 
-            var bytes = await _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
+            var kind = AltiumPreviewFileClassifier.GetKind(Path);
+            var board = kind == AltiumPreviewKind.PcbDocument && mode != "step"
+                ? await _altiumBoards.GetAsync(repo, Path, effectiveRev, cancellationToken)
+                : null;
+            Task<byte[]> ReadFile() => _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
             if (mode == "connections")
             {
                 object index;
                 if (string.IsNullOrWhiteSpace(projectPath))
-                    index = AltiumConnectionIndex.BuildDocument(Path, bytes, cancellationToken);
+                    index = board is not null ? AltiumConnectionIndex.BuildBoard(board, cancellationToken)
+                        : AltiumConnectionIndex.BuildDocument(Path, await ReadFile(), cancellationToken);
                 else
                 {
-                    if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath)
-                        || AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
+                    if (!AltiumPreviewFileClassifier.IsProjectPath(projectPath) || board is null)
                         return BadRequest("Select a board from an Altium project.");
                     index = await _altiumProjects.LoadConnectionsAsync(repo.LocalPath, repo.Id, userId.Value,
-                        Normalize(projectPath), Path, bytes, effectiveRev, maxServeBytes, cancellationToken);
+                        Normalize(projectPath), Path, board, fileSize, effectiveRev, maxServeBytes, cancellationToken);
                 }
                 return new JsonResult(index) { ContentType = AltiumConnectionIndex.ContentType };
             }
             if (mode is "3d" or "step")
             {
-                if (AltiumPreviewFileClassifier.GetKind(Path) != AltiumPreviewKind.PcbDocument)
+                if (kind != AltiumPreviewKind.PcbDocument)
                     return BadRequest("3D preview requires a PCB document.");
                 Response.Headers["X-Content-Type-Options"] = "nosniff";
                 Response.Headers.CacheControl = "private";
-                if (mode == "3d")
-                    return new JsonResult(await AltiumBoardScene.BuildAsync(bytes, effectiveRev, cancellationToken))
+                if (board is not null)
+                    return new JsonResult(AltiumBoardScene.Build(board, effectiveRev, cancellationToken))
                     {
                         ContentType = AltiumBoardScene.ContentType
                     };
@@ -718,7 +725,7 @@ public sealed class FileModel : PageModel
                         selected.Add(index);
                     }
                 }
-                using var parts = AltiumStepModels.Build(bytes, selected, cancellationToken);
+                using var parts = AltiumStepModels.Build(await ReadFile(), selected, cancellationToken);
                 if (!parts.Any()) return new NoContentResult();
                 Response.ContentType = parts.Headers.ContentType!.ToString();
                 Response.ContentLength = parts.Headers.ContentLength;
@@ -728,11 +735,12 @@ public sealed class FileModel : PageModel
             var previewSide = string.Equals(side, "bottom", StringComparison.OrdinalIgnoreCase)
                 ? AltiumPreviewSide.Bottom
                 : AltiumPreviewSide.Top;
-            var project = AltiumPreviewFileClassifier.GetKind(Path) == AltiumPreviewKind.SchematicDocument
+            var project = kind == AltiumPreviewKind.SchematicDocument
                 ? await _altiumProjects.FindProjectForDocumentAsync(repo.LocalPath, repo.Id, userId.Value, Path,
                     effectiveRev, maxServeBytes, cancellationToken, projectPath)
                 : null;
-            var svg = await _altiumPreview.RenderSvgAsync(bytes, Path, previewSide, cancellationToken, project);
+            var svg = board is not null ? AltiumPreviewRenderer.RenderBoardSvg(board, previewSide, cancellationToken)
+                : await _altiumPreview.RenderSvgAsync(await ReadFile(), Path, previewSide, cancellationToken, project);
 
             Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Content(svg, "image/svg+xml; charset=utf-8");
