@@ -274,7 +274,8 @@ function bodyMaterial(body, group = {}) {
     const color = rgb ? new THREE.Color().setRGB(...rgb.slice(0, 3)) : new THREE.Color(body.color);
     const style = group.style || {};
     const opacity = THREE.MathUtils.clamp(body.opacity * (style.opacity ?? 1) * (rgb?.[3] ?? 1), 0, 1);
-    const material = new THREE.MeshPhysicalMaterial({ color, opacity, transparent: opacity < 1, side: THREE.DoubleSide,
+    const material = new THREE.MeshPhysicalMaterial({ color, opacity, transparent: opacity < 1,
+        visible: opacity > 0, depthWrite: opacity === 1, side: THREE.DoubleSide,
         roughness: THREE.MathUtils.clamp(style.roughness ?? 0.44, 0.02, 1),
         specularIntensity: THREE.MathUtils.clamp(style.specular ?? 0.5, 0, 1),
         specularColor: style.specularColor
@@ -326,6 +327,7 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
     const response = await fetch(url, { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Board data: HTTP ' + response.status);
     const data = await response.json();
+    const visibleBodies = data.bodies.filter(body => body.opacity !== 0);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -342,6 +344,8 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
     scene.add(assembly);
     const components = new THREE.Group();
     assembly.add(components);
+    const blendedParts = [[], []];
+    const partOrder = [0, 0];
     const highlights = new THREE.Group();
     scene.add(highlights);
     const inspection = new THREE.Group();
@@ -361,6 +365,16 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
     function render() {
         if (!stage.clientWidth || !stage.clientHeight) return;
         fitBoardClipPlanes(camera, components.visible ? bounds : boardBounds, components.visible ? partBounds : null);
+        // A board-wide film cannot be Z-sorted against individual chips by its centre.
+        // Composite far-side parts, then the film (order -1), then camera-side parts.
+        for (let side = 0; side < 2; side++) {
+            const behindFilm = side ? camera.position.z > 0 : camera.position.z < data.thickness;
+            const order = geometryActive && behindFilm ? -2 : 0;
+            if (partOrder[side] !== order) {
+                partOrder[side] = order;
+                for (const mesh of blendedParts[side]) mesh.renderOrder = order;
+            }
+        }
         if (scene.overrideMaterial === wireMaterial) {
             renderer.render(scene, camera);
         } else {
@@ -431,10 +445,15 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
     const selectionActive = { value: false };
     const shadowMaterials = new WeakSet();
     let hasShadowCasters = false;
-    function addObject(parent, object) {
+    function addObject(parent, object, bottom) {
         object.traverse(mesh => {
             if (!mesh.isMesh) return;
             const faces = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            if (parent === components && faces.some(face => face.visible && face.transparent)) {
+                const side = bottom ? 1 : 0;
+                blendedParts[side].push(mesh);
+                mesh.renderOrder = partOrder[side];
+            }
             mesh.castShadow = parent === components && faces.some(face => face.opacity >= 0.95);
             hasShadowCasters ||= mesh.castShadow;
             mesh.receiveShadow = true;
@@ -608,7 +627,7 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
         const mesh = new THREE.Mesh(geometry, bodyMaterial(body));
         mesh.userData.component = body.component;
         mesh.position.z = body.bottom ? -body.endZ : data.thickness + body.baseZ;
-        addObject(components, mesh);
+        addObject(components, mesh, body.bottom);
     }
     try {
         surfaces = await Promise.all([data.top, data.bottom].map((side, i) =>
@@ -620,7 +639,7 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
             bounds.max.set(data.width / 2, data.height / 2, data.thickness);
         }
         boardBounds.copy(bounds);
-        for (const body of data.bodies)
+        for (const body of visibleBodies)
             if (body.model < 0 && body.outline) addExtrusion(body);
         updateShadows();
         resize.observe(stage);
@@ -631,8 +650,8 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
         detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick, selectionActive);
         const materials = new Map();
         const notes = [];
-        if (data.bodies.some(body => body.model >= 0)) status('Loading STEP models…');
-        await importStepModels(url, data.revision, data.bodies, (bodies, result) => {
+        if (visibleBodies.some(body => body.model >= 0)) status('Loading STEP models…');
+        await importStepModels(url, data.revision, visibleBodies, (bodies, result) => {
             if (result.error) {
                 for (const body of bodies) {
                     if (body.outline) addExtrusion(body);
@@ -640,7 +659,7 @@ export async function createBoardView(stage, url, status, onInteractive, onCamer
                 }
             } else {
                 const meshes = result.meshes.map(mesh => ({ geometry: meshGeometry(mesh), groups: mesh.groups }));
-                for (const body of bodies) addObject(components, placeModel(body, meshes, data.thickness, materials));
+                for (const body of bodies) addObject(components, placeModel(body, meshes, data.thickness, materials), body.bottom);
             }
             updateShadows();
             render();

@@ -86,7 +86,10 @@ export async function buildMeshSurface(data, bores, surfaces, coating) {
                     ? side.copperMm + side.maskMm
                     : data.thickness - side.copperMm - side.maskMm;
                 mesh.scale.z = bottom ? -1 : 1;
-                if (name === 'mask' && material.transparent) coating?.addFilm(mesh, i, shoulderProfile);
+                if (name === 'mask' && material.transparent) {
+                    mesh.renderOrder = -1;
+                    coating?.addFilm(mesh, i, shoulderProfile);
+                }
                 if (name === 'copper' || name === 'core') coating?.applyToReceiver(material);
                 group.add(mesh);
             }
