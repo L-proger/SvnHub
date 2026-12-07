@@ -1,4 +1,4 @@
-import { axisEpsilon, rulerArtwork, loadRulerContours } from './altium-board-ruler-contours.js';
+import { axisEpsilon, rulerArtwork, routingRulerArtwork, loadRulerContours } from './altium-board-ruler-contours.js';
 import { isOnBoardLayer, onPick } from './altium-probe-geometry.js';
 
 const snapRadius = 9; // CSS pixels at any zoom
@@ -48,7 +48,8 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         const request = new AbortController();
         worker = request;
         try {
-            const art = rulerArtwork(svg, world, hiddenLayers(), matrix.a < 0);
+            const art = frame.pcbRouting ? await routingRulerArtwork(svg, world, frame.pcbRouting, request.signal) :
+                rulerArtwork(svg, world, hiddenLayers(), matrix.a < 0);
             const picker = await loadRulerContours(art, request.signal);
             if (request !== worker) return;
             worker = null;
@@ -68,11 +69,12 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         const matrix = transform2d();
         if (!matrix) return null;
         const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-        return { x, y, radius: snapRadius / Math.hypot(matrix.a, matrix.b), layer: matrix.a < 0 ? 32 : 1 };
+        const layer = frame.pcbRouting ? frame.pcbRouting.active?.id : matrix.a < 0 ? 32 : 1;
+        return { x, y, radius: snapRadius / Math.hypot(matrix.a, matrix.b), layer };
     }
 
     function nearbyCenters(layer, x, y, reach, visit) {
-        if (!frame.pcbArtwork || hiddenLayers()?.has(layer)) return;
+        if (!frame.pcbArtwork || !layer || (!frame.pcbRouting && hiddenLayers()?.has(layer))) return;
         centers ??= frame.pcbArtwork.shapes.filter(s => s.kind === 'pad' || s.kind === 'via')
             .sort((a, b) => a.points[0] - b.points[0]);
         let low = 0, high = centers.length;
@@ -84,7 +86,8 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         for (let i = low; i < centers.length; i++) {
             const shape = centers[i], [ax, ay] = shape.points;
             if (ax > x + reach) break;
-            if (Math.abs(ay + y) <= reach && isOnBoardLayer(shape, layer)) visit(ax, -ay);
+            if (Math.abs(ay + y) <= reach && (frame.pcbRouting ? frame.pcbRouting.contains(shape, frame.pcbRouting.active) :
+                isOnBoardLayer(shape, layer))) visit(ax, -ay);
         }
     }
 
@@ -316,6 +319,10 @@ export function boardRuler(root, frame, stage, controls, viewport, hiddenLayers)
         pending = [];
         forgetHover();
         if (snap.checked) prepareContours();
+    });
+    frame.addEventListener('board-routing-change', () => {
+        invalidate();
+        if (active && snap.checked) prepareContours();
     });
     root.ownerDocument.addEventListener('keydown', rulerKey);
     root.ownerDocument.addEventListener('keyup', rulerKey);

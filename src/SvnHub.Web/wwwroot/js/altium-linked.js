@@ -1,4 +1,4 @@
-import { boardSelectionBrightness, geometry, isOnBoardLayer, onPick, pick, selectionColors } from './altium-probe-geometry.js';
+import { boardSelectionBrightness, geometry, hit, isOnBoardLayer, onPick, pick, selectionColors } from './altium-probe-geometry.js';
 
 const ns = 'http://www.w3.org/2000/svg';
 const { primary, boardNet, schematicNet } = selectionColors;
@@ -60,7 +60,10 @@ async function openInspector(root) {
     const response = await fetch(root.dataset.indexUrl);
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
-    if (pcbFrame) pcbFrame.pcbArtwork = { shapes: data.pcb, scale: data.scale };
+    if (pcbFrame) {
+        pcbFrame.pcbArtwork = { shapes: data.pcb, scale: data.scale, nets: data.pcbNets };
+        pcbFrame.dispatchEvent(new Event('board-artwork-ready'));
+    }
     const sheets = select ? data.sheets.filter(s => urls.has(s.path)) : data.sheets;
     if (schFrame && !sheets.length) throw new Error('No matching schematic sheets');
     if (schFrame && !select) urls.set(sheets[0].path, schFrame.src);
@@ -144,17 +147,20 @@ async function openInspector(root) {
         if (board) {
             const artwork = group.ownerDocument.getElementById('board-artwork');
             if (artwork) artwork.style.filter = boardSelection.entries.length ? `brightness(${boardSelectionBrightness})` : '';
+            const layers = group.ownerDocument.querySelector('[data-layer-overlays]');
+            if (layers) layers.style.filter = frame.pcbRouting && items.length ? `brightness(${boardSelectionBrightness})` : '';
         }
         const frag = group.ownerDocument.createDocumentFragment();
         const primaryGroup = group.ownerDocument.createElementNS(ns, 'g');
         if (!board && selected?.shape.kind === 'component' && items.length) {
             drawSymbolSections(primaryGroup, items);
         } else {
-            for (const { shape, color } of items) {
+            for (const { shape, color, layer } of items) {
                 const path = group.ownerDocument.createElementNS(ns, 'path');
+                if (layer) path.dataset.layer = layer.id;
                 path.setAttribute('d', geometry(shape));
                 const area = ['pad','via','component'].includes(shape.kind);
-                path.setAttribute('fill', area ? color : 'none');
+                path.setAttribute('fill', area && !(layer && shape.kind === 'via') ? color : 'none');
                 path.setAttribute('fill-opacity', shape.kind === 'component' ? '.15' : '.7');
                 path.setAttribute('stroke', color);
                 path.setAttribute('stroke-width', board ? Math.max(.09, area ? .09 : shape.width) : 2.5);
@@ -181,8 +187,11 @@ async function openInspector(root) {
         group.setAttribute('stroke-linecap','round');
         group.setAttribute('stroke-linejoin','round');
         const layer = board && new URL(frame.contentDocument.URL).searchParams.get('side') === 'bottom' ? 32 : 1;
-        if (board) group.setAttribute('transform','translate(' + data.width/2 + ' ' + data.height/2 + ') scale(' +
-            (layer === 32 ? -data.scale : data.scale) + ' ' + data.scale + ')');
+        if (board) {
+            group.dataset.boardSelection = '';
+            group.setAttribute('transform','translate(' + data.width/2 + ' ' + data.height/2 + ') scale(' +
+                (layer === 32 ? -data.scale : data.scale) + ' ' + data.scale + ')');
+        }
         svg.append(group);
         overlays.set(frame,group);
         onPick(svg, e => {
@@ -190,7 +199,9 @@ async function openInspector(root) {
             const matrix = group.getScreenCTM();
             if (!matrix) return;
             const p = new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());
-            const shape = pick(board ? data.pcb : sheet.shapes, p.x,p.y, 3 / Math.hypot(matrix.a,matrix.b),board ? layer : 0);
+            const tolerance = 3 / Math.hypot(matrix.a, matrix.b);
+            const shape = board && frame.pcbRouting ? frame.pcbRouting.pick(data.pcb, p.x, p.y, tolerance)
+                : pick(board ? data.pcb : sheet.shapes, p.x, p.y, tolerance, board ? layer : 0);
             choose(shape, board);
         });
         if (board) {
@@ -204,7 +215,9 @@ async function openInspector(root) {
 
     function updateBoardHighlight() {
         if (pcbFrame && !pcbFrame.hidden && drawn2d !== boardSelection && overlays.has(pcbFrame)) {
-            draw(pcbFrame, boardSelection.entries.filter(({ shape }) => isOnBoardLayer(shape, boardLayer)));
+            const routing = pcbFrame.pcbRouting;
+            draw(pcbFrame, routing ? routing.highlight(boardSelection.entries, primary) :
+                boardSelection.entries.filter(({ shape }) => isOnBoardLayer(shape, boardLayer)));
             drawn2d = boardSelection;
         }
         if (stage && !stage.hidden && drawn3d !== boardSelection) {
@@ -234,8 +247,10 @@ async function openInspector(root) {
         const value = part?.value;
         title.textContent = [caption, isComponent && value !== caption && value, netName].filter(Boolean).join(' · ');
         const details = [!isComponent && value, part?.footprint !== value && part?.footprint];
-        if (board && shape.layer) details.push(shape.layer === 74 ? 'Multilayer' :
-            shape.layer === 1 ? 'Top layer' : shape.layer === 32 ? 'Bottom layer' : 'Layer ' + shape.layer);
+        const layerName = id => pcbFrame?.pcbRouting?.byId.get(id)?.name ??
+            (id === 74 ? 'Multilayer' : id === 1 ? 'Top layer' : id === 32 ? 'Bottom layer' : 'Layer ' + id);
+        if (board && shape.layer) details.push(shape.kind === 'via' && shape.endLayer ?
+            layerName(shape.layer) + ' → ' + layerName(shape.endLayer) : layerName(shape.layer));
         if (board && ['track','arc'].includes(shape.kind)) details.push('Width ' + Number(shape.width.toFixed(3)) + ' mm');
         if (select) {
             const onSheets = sheets.filter(s => s.shapes.some(v => colorFor(v,false)));
@@ -253,6 +268,15 @@ async function openInspector(root) {
             contacts.append(button);
         };
         const contactShapes = pcbFrame ? data.pcb : sheet.shapes;
+        const routing = pcbFrame?.pcbRouting;
+        if (routing && shape.kind === 'via' && pcbNet >= 0) {
+            const [x, y] = shape.points;
+            const touching = new Set(pcb.filter(({ shape: s }) => ['track', 'arc', 'pad'].includes(s.kind) &&
+                hit(s, x, y, 0)).map(({ shape: s }) => s.layer));
+            for (const layer of routing.byId.values())
+                if (touching.has(layer.id) && routing.contains(shape, layer))
+                    addContact('Follow on ' + layer.name, () => routing.activate(layer.id));
+        }
         const owner = pcbFrame ? components.get(component) : contactShapes.find(s => s.component === component && s.kind === 'component');
         if (shape.kind !== 'component' && owner)
             addContact('Component ' + name(component), () => choose(owner, !!pcbFrame));
@@ -271,6 +295,7 @@ async function openInspector(root) {
         if (pcbFrame) {
             state.set('mode', find('[data-altium-mode].active').dataset.altiumMode);
             state.set('side', find('[data-altium-side].active').dataset.altiumSide);
+            if (pcbFrame.pcbRouting?.active) state.set('layer', pcbFrame.pcbRouting.active.id);
         }
         if (select) {
             state.set('sheet', sheet.path);
@@ -301,6 +326,10 @@ async function openInspector(root) {
         choose(shape,true);
     });
     stage?.addEventListener('board-mode-change', updateBoardHighlight);
+    pcbFrame?.addEventListener('board-routing-change', () => {
+        drawn2d = undefined;
+        refresh();
+    });
     stage?.addEventListener('board-probe-ready', () => {
         drawn3d = undefined;
         updateBoardHighlight();

@@ -20,7 +20,7 @@ export function geometry(shape) {
     return 'M' + [corner(-w,-h), corner(w,-h), corner(w,h), corner(-w,h)].join(' ') + 'Z';
 }
 
-function hit(shape, x, y, tolerance) {
+export function hit(shape, x, y, tolerance) {
     const p = shape.points;
     if (!p.length) return false;
     if (shape.kind === 'component')

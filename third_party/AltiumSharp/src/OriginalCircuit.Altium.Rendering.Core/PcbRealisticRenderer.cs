@@ -283,6 +283,18 @@ public sealed class PcbRealisticRenderer
     /// <summary>Draw one document layer in top-view coordinates for the layer inspector.</summary>
     public void RenderInspectionLayer(PcbDocument board, IRenderContext context, int layer, uint color)
     {
+        if (layer is 37 or 38)
+        {
+            var openings = GetMaskOpenings(board, layer == 38);
+            if (openings.Count > 0)
+            {
+                context.SaveState();
+                context.SetClipPath(openings);
+                context.FillRectangle(0, 0, _transform.ScreenWidth, _transform.ScreenHeight, color);
+                context.RestoreState();
+            }
+            return;
+        }
         var collected = Collect(board, null);
         var stack = board.GetStackup();
         var slice = stack?.ForLayer(layer);
@@ -302,7 +314,8 @@ public sealed class PcbRealisticRenderer
         }
         DrawLayerPrimitives(context, collected, layer, color, _backgroundArgb, PcbLayerGroups.IsCopper(layer));
         bool paste = PcbLayerGroups.IsPaste(layer), padMaster = layer is 0x01030018 or 0x01030019;
-        bool bottom = layer is 36 or 0x01030019;
+        bool outerCopper = layer is 1 or 32;
+        bool bottom = layer is 32 or 36 or 0x01030019;
         var pasteExpansion = paste ? board.Rules.OfType<PcbPasteMaskExpansionRule>()
             .Where(r => r.Enabled).OrderBy(r => r.Priority).FirstOrDefault()?.Expansion ?? Coord.Zero : Coord.Zero;
         foreach (var pad in collected.Pads)
@@ -313,7 +326,7 @@ public sealed class PcbRealisticRenderer
             {
                 if (pad.Layer != (bottom ? 32 : 1) && !(bottom ? pad.IsBottomPasteEnabled : pad.IsTopPasteEnabled)) continue;
             }
-            else if (padMaster)
+            else if (padMaster || outerCopper)
             {
                 if (pad.Layer != 74 && pad.Layer != (bottom ? 32 : 1)) continue;
             }
@@ -337,7 +350,7 @@ public sealed class PcbRealisticRenderer
         foreach (var via in collected.Vias)
         {
             if (layer is 55 or 73 or 82) { DrawViaHole(context, via, color); continue; }
-            if (layer != 74 && !(PcbLayerGroups.IsMidCopper(layer) && Intersects(via))) continue;
+            if (layer != 74 && !(PcbLayerGroups.IsCopper(layer) && Intersects(via))) continue;
             var diameter = layer is >= 1 and <= 32 && via.Diameters[layer - 1] > Coord.Zero
                 ? via.Diameters[layer - 1] : via.Diameter;
             var (x, y) = _transform.WorldToScreen(via.Location);
@@ -350,7 +363,7 @@ public sealed class PcbRealisticRenderer
                 var contour = MapContour(body.Outline);
                 context.FillPolygon(contour.X, contour.Y, color);
             }
-        if (PcbLayerGroups.IsMidCopper(layer) || layer == 74 || padMaster)
+        if (PcbLayerGroups.IsCopper(layer) || layer == 74 || padMaster)
         {
             foreach (var pad in collected.Pads.Where(p => p.Layer == 74)) DrawPadHole(context, pad, _backgroundArgb);
             foreach (var via in collected.Vias)
@@ -361,8 +374,10 @@ public sealed class PcbRealisticRenderer
 
     /// <summary>Finished mask apertures in the renderer's coordinates, before the bottom-view mirror.</summary>
     public List<(double[] X, double[] Y)> GetMaskOpenings(PcbDocument document)
+        => GetMaskOpenings(document, _style.ViewSide == PcbViewSide.Bottom);
+
+    private List<(double[] X, double[] Y)> GetMaskOpenings(PcbDocument document, bool bottom)
     {
-        bool bottom = _style.ViewSide == PcbViewSide.Bottom;
         int layer = bottom ? 32 : 1;
         var collected = Collect(document, layer);
         var metal = CollectMetal(collected, bottom, layer, ResolveSolderMaskRuleExpansion(document, false),

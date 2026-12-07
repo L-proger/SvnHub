@@ -84,7 +84,7 @@ internal sealed class AltiumBoardLayers
                 35 or 36 or 55 or 56 or 73 or 74 or 81 or 82 or 0x01030018 or 0x01030019 => "Fabrication",
                 _ => "Other"
             };
-            bool active = (physical != null && (physical.Kind == PcbStackupLayerKind.Dielectric || PcbLayerGroups.IsCopper(id))) || _bounds.ContainsKey(id) || group == "Surface" ||
+            bool active = (physical != null && (physical.Kind == PcbStackupLayerKind.Dielectric || physical.IsCopper)) || _bounds.ContainsKey(id) || group == "Surface" ||
                 (PcbLayerGroups.IsMidCopper(id) && int.TryParse(board.BoardParameters?.GetValueOrDefault($"LAYER{id}PREV"), out int prev) && prev > 0);
             string fallback = id switch { 1 => "Top Layer", 32 => "Bottom Layer", 33 => "Top Overlay", 34 => "Bottom Overlay",
                 37 => "Top Solder", 38 => "Bottom Solder", 35 => "Top Paste", 36 => "Bottom Paste", 74 => "Multi-Layer", _ => $"Layer {id}" };

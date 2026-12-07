@@ -71,6 +71,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     function setViewBox(x, y, width, height) {
         svg.setAttribute('viewBox', [x, y, width, height].join(' '));
         ruler?.draw();
+        layers?.updateLabels();
     }
 
     function resetView() {
@@ -180,19 +181,22 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     const moduleUrl = new URL('altium-board-3d.js', document.currentScript.src);
     const layersButton = root.querySelector('[data-pcb-layers]');
     let loadingLayers;
-    layersButton?.addEventListener('shown.bs.dropdown', async () => {
+    function getLayers() {
         const message = root.querySelector('[data-pcb-layer-status]');
-        if (layers || loadingLayers) return;
+        if (layers) return Promise.resolve(layers);
+        if (loadingLayers) return loadingLayers;
         message.textContent = 'Loading layers…';
-        try {
-            loadingLayers = import(new URL('altium-board-layers.js', moduleUrl));
-            const { boardLayers } = await loadingLayers;
+        loadingLayers = import(new URL('altium-board-layers.js', moduleUrl)).then(async ({ boardLayers }) => {
             layers = await boardLayers(root, stage.dataset.altiumUrl, state => boardControls?.setLayers(state));
             layers.showSvg(svg, frame.dataset.boardSide, viewport);
-        } catch (error) {
+            return layers;
+        }).catch(error => {
             message.textContent = 'Could not load layers. ' + error.message;
-        } finally { loadingLayers = null; }
-    });
+            throw error;
+        }).finally(() => { loadingLayers = null; });
+        return loadingLayers;
+    }
+    layersButton?.addEventListener('shown.bs.dropdown', () => getLayers().catch(() => {}));
     let mode = '2d';
     let side = 'top';
     let view = null;
@@ -258,12 +262,13 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     function setStatus(message) {
+        if (mode !== '3d') return;
         if (geometryPending) message = 'Building board geometry…';
         status.textContent = message;
-        status.hidden = mode !== '3d' || !message;
+        status.hidden = !message;
     }
 
-    async function showMode(button) {
+    async function showMode(button, layerId) {
         if (mode !== button.dataset.altiumMode) ruler?.clear();
         mode = button.dataset.altiumMode;
         select(modes, button);
@@ -272,9 +277,21 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         geometryToggle.parentElement.hidden = stage.hidden;
         frame.hidden = mode === '3d';
         stage.dispatchEvent(new Event('board-mode-change'));
-        if (mode === '2d') {
+        if (mode !== 'routing') layers?.setRouting(false);
+        if (mode !== '3d') {
             status.hidden = true;
             showSvg();
+            if (mode === 'routing') {
+                try {
+                    const controls = await getLayers();
+                    if (mode === 'routing') controls.setRouting(true, layerId);
+                } catch (error) {
+                    if (mode === 'routing') {
+                        status.textContent = 'Could not load routing layers. ' + error.message;
+                        status.hidden = false;
+                    }
+                }
+            }
             return;
         }
         if (stage.dataset.side !== side) boardControls?.reset(side);
@@ -309,8 +326,8 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         const hasSelection = fragment.has('object');
         side = hasSelection && fragment.get('side') === 'bottom' ? 'bottom' : 'top';
         select(buttons, buttons.find(button => button.dataset.altiumSide === side));
-        const initialMode = hasSelection && fragment.get('mode') === '3d' ? '3d' : '2d';
-        void showMode(modes.find(button => button.dataset.altiumMode === initialMode));
+        const initialMode = hasSelection && modes.find(button => button.dataset.altiumMode === fragment.get('mode'));
+        void showMode(initialMode || modes[0], Number(fragment.get('layer')));
     }
     if (modes.length) {
         restoreBoardView();
@@ -326,7 +343,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         button.addEventListener('click', () => {
             side = button.dataset.altiumSide;
             select(buttons, button);
-            if (mode === '2d') showSvg();
+            if (mode !== '3d') showSvg();
             else {
                 stage.dataset.side = side;
                 boardControls?.reset(side);

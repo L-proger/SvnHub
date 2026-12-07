@@ -20,7 +20,7 @@ export function artworkReader(svg, world, palette = {}) {
         function visit(node, m, paint) {
             m = m.multiply(matrix(node));
             const attr = (name) => node.getAttribute(name);
-            if (node.localName === 'g' || node.localName === 'clipPath') {
+            if (node.localName === 'g' || node.localName === 'clipPath' || node.localName === 'mask') {
                 for (const child of node.children)
                     if (!skipGroups || child.localName !== 'g') visit(child, m, paint);
                 return;

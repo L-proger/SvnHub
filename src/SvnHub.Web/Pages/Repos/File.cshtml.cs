@@ -703,7 +703,7 @@ public sealed class FileModel : PageModel
                     var bounds = board.GetBoardBounds();
                     return new JsonResult(new { revision = effectiveRev, width = bounds.Width.ToMm(), height = bounds.Height.ToMm(), catalog.Layers });
                 }
-                var entry = catalog.Layers.FirstOrDefault(l => l.Id == layer && l.Available && l.Group != "Surface");
+                var entry = catalog.Layers.FirstOrDefault(l => l.Id == layer && l.Available);
                 return entry is null ? NotFound() : Content(catalog.Render(board, entry, cancellationToken), "image/svg+xml; charset=utf-8");
             }
             if (mode == "connections")

@@ -38,6 +38,23 @@ export function rulerArtwork(svg, world, hidden, bottom) {
     };
 }
 
+// Inspection SVGs are top-view positive/negative coverage in the layer's own bounds.
+export async function routingRulerArtwork(svg, world, routing, signal) {
+    const read = artworkReader(svg, world);
+    const art = { board: read(svg.getElementById('substrate')), cutouts: read(svg.getElementById('cutouts')),
+        holes: [], recess: [], copper: [], silk: [], mask: [], openings: [] };
+    const layer = await routing.loadActive();
+    if (!layer) return art;
+    const text = await (await fetch(layer.url, { signal })).text();
+    const source = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
+    const box = source.viewBox.baseVal;
+    const toBoard = new DOMMatrix().translate(layer.x - layer.width / 2, layer.y + layer.height / 2)
+        .scale(layer.width / box.width, -layer.height / box.height);
+    art.copper = artworkReader(source, toBoard)(source.getElementById('layer-coverage'), null, false,
+        source, 'rgb(0,0,0)');
+    return art;
+}
+
 // Raw primitives overlap. Only the borders between the painted areas form visible ruler targets.
 export function rulerContours(PathKit, Clipper, art) {
     const { region, minus, intersect, contours, dispose } = boardRegions(PathKit, Clipper);
