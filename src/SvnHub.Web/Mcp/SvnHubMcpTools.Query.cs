@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Microsoft.AspNetCore.Http;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using SvnHub.App.Services;
 
@@ -14,14 +15,21 @@ public sealed partial class SvnHubMcpTools
         OpenWorld = false)]
     [Description("Query indexed SVN metadata across repositories. The index can lag behind HEAD. For counts set limit=0 and read matchedRows. For rows select only the fields needed. Use svnhub_index_query_schema with a source for fields and examples.")]
     public static async Task<RepositoryIndexQueryResult> IndexQueryAsync(
-        [Description("""Example: {"from":"commits","where":[{"field":"author","op":"eq","value":"alice"}],"limit":0}. Sources: repositories, commits, changedPaths, tree, properties, externals.""")]
+        [Description("""Example: {"from":"commits","where":[{"field":"author","op":"in","values":["alice","bob"]}],"limit":0}. Sources: repositories, commits, changedPaths, tree, properties, externals.""")]
         RepositoryIndexQueryRequest query,
         RepositoryIndexQueryService indexQuery,
         IHttpContextAccessor httpContextAccessor,
         CancellationToken cancellationToken)
     {
         var userId = GetCurrentUserId(httpContextAccessor);
-        return await indexQuery.QueryAsync(query, userId, cancellationToken);
+        try
+        {
+            return await indexQuery.QueryAsync(query, userId, cancellationToken);
+        }
+        catch (RepositoryIndexQueryException ex)
+        {
+            throw new McpException(ex.Message, ex);
+        }
     }
 
     [McpServerTool(
@@ -34,7 +42,7 @@ public sealed partial class SvnHubMcpTools
     {
         if (string.IsNullOrWhiteSpace(source)) return IndexSchema;
         var selected = IndexSchema.Sources.FirstOrDefault(s => string.Equals(s.From, source.Trim(), StringComparison.OrdinalIgnoreCase))
-            ?? throw new ArgumentException("Unknown source. Use repositories, commits, changedPaths, tree, properties, or externals.");
+            ?? throw new McpException("Unknown source. Use repositories, commits, changedPaths, tree, properties, or externals.");
         return IndexSchema with
         {
             Sources = [selected],
@@ -48,6 +56,7 @@ public sealed partial class SvnHubMcpTools
     {
         return new(
             IndexOnly: "svnhub_index_query reads only the SvnHub SQLite metadata index. It does not read live SVN, file contents, file sizes, or diffs. Sources tree, properties, and externals use the indexed HEAD snapshot. Properties are indexed only on repository root and directories. Use warnings/index.complete to detect incomplete index coverage.",
+            ResultFields: "Input accepts aliases. Rows use canonical keys: selecting repositoryName returns repository.name. With groupBy, use group keys, count or latest.<source-specific field> in select and orderBy. For commits grouped by repository, sort by latest.commit.date.",
             Pagination: "Default limit is 100, maximum limit is 1000, default offset is 0. Use limit=0 for counts and read matchedRows. When more rows are needed and truncated=true, keep the same orderBy and increase offset by limit.",
             Sources:
             [
@@ -337,13 +346,22 @@ public sealed partial class SvnHubMcpTools
                         Select = ["repositoryName", "labels", "revision", "author"],
                     }),
                 new McpIndexQueryExample(
-                    "Repositories where sergey.serb has any indexed commits",
+                    "Repositories where sergey.serb committed, most recent matching commit first",
                     new RepositoryIndexQueryRequest
                     {
                         From = "commits",
                         Where = [new RepositoryIndexQueryCondition { Field = "author", Op = "eq", Value = "sergey.serb" }],
                         GroupBy = ["repositoryName"],
                         Select = ["repositoryName", "count", "latest.commit.revision", "latest.commit.date", "latest.commit.message"],
+                        OrderBy = [new() { Field = "latest.commit.date", Direction = "desc" }],
+                    }),
+                new McpIndexQueryExample(
+                    "Count commits by either author",
+                    new RepositoryIndexQueryRequest
+                    {
+                        From = "commits",
+                        Where = [new() { Field = "author", Op = "in", Values = ["alice", "bob"] }],
+                        Limit = 0,
                     }),
                 new McpIndexQueryExample(
                     "Changed paths committed by sergey.serb",
@@ -409,6 +427,7 @@ public sealed partial class SvnHubMcpTools
 
 public sealed record McpIndexQuerySchemaResult(
     string IndexOnly,
+    string ResultFields,
     string Pagination,
     IReadOnlyList<McpIndexQuerySourceSchema> Sources,
     IReadOnlyList<string> Operators,

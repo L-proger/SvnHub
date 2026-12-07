@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SvnHub.App.Indexing;
 using SvnHub.App.Storage;
 using SvnHub.Domain;
@@ -28,29 +29,11 @@ public sealed class RepositoryIndexQueryService
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        if (query is null)
-        {
-            throw new InvalidOperationException("Query is required.");
-        }
-
-        string from;
-        try
-        {
-            NormalizeQuery(query);
-
-            from = NormalizeSource(query.From);
-            if (from is not ("repositories" or "commits" or "changedpaths" or "tree" or "properties" or "externals"))
-            {
-                return QueryError(from, $"Query from must be one of: repositories, commits, changedPaths, tree, properties, externals. Received: '{query.From}'.");
-            }
-
-            NormalizeQueryFields(from, query);
-            ValidateQuery(from, query);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return QueryError(query.From, ex.Message);
-        }
+        if (query is null) throw new RepositoryIndexQueryException("query is required.");
+        var from = NormalizeSource(string.IsNullOrWhiteSpace(query.From) ? "repositories" : query.From);
+        if (from is not ("repositories" or "commits" or "changedpaths" or "tree" or "properties" or "externals"))
+            throw new RepositoryIndexQueryException($"from '{query.From}': use repositories, commits, changedPaths, tree, properties, or externals.");
+        query = PrepareQuery(from, query);
 
         var snapshot = _portal.Read();
         var access = RepositoryAccessEvaluator.CreateContext(snapshot, userId);
@@ -98,18 +81,8 @@ public sealed class RepositoryIndexQueryService
 
         var limit = Math.Clamp(query.Limit ?? DefaultQueryLimit, 0, MaxQueryLimit);
         var offset = Math.Max(query.Offset ?? 0, 0);
-        if (query.Select.Count == 0)
-            query.Select = [.. GetDefaultSelect(from, query.GroupBy.Count > 0)];
-        RepositoryIndexPage page;
-        try
-        {
-            page = await _store.QueryPageAsync(from, query, visibleRepositories, allRepositories, access,
-                offset, limit, cancellationToken);
-        }
-        catch (ArgumentException ex)
-        {
-            return QueryError(from, ex.Message);
-        }
+        var page = await _store.QueryPageAsync(from, query, visibleRepositories, allRepositories, access,
+            offset, limit, cancellationToken);
         var nextOffset = (long)offset + limit;
         var truncated = limit > 0 && page.Total > nextOffset;
         if (truncated)
@@ -180,56 +153,68 @@ public sealed class RepositoryIndexQueryService
         return repositories;
     }
 
-    private static void NormalizeQuery(RepositoryIndexQueryRequest query)
+    private static RepositoryIndexQueryRequest PrepareQuery(string from, RepositoryIndexQueryRequest input)
     {
-        query.From = string.IsNullOrWhiteSpace(query.From) ? "repositories" : query.From.Trim();
-        query.Scan ??= new RepositoryIndexQueryScan();
-        query.Scan.RepositoryNames ??= [];
-        query.Where ??= [];
-        query.GroupBy ??= [];
-        query.Select ??= [];
-        query.OrderBy ??= [];
+        var query = new RepositoryIndexQueryRequest { From = from, Scan = input.Scan, Limit = input.Limit, Offset = input.Offset };
 
-        foreach (var condition in query.Where)
+        string SourceField(string? raw, string location)
         {
-            condition.Values ??= [];
+            var field = ResolveFieldAlias(from, raw);
+            if (IsAllowedField(from, NormalizeField(field))) return field;
+            throw new RepositoryIndexQueryException($"{location} '{raw}': unknown field for {DisplaySource(from)}.");
         }
+
+        foreach (var raw in input.GroupBy ?? [])
+            query.GroupBy.Add(SourceField(raw, $"groupBy[{query.GroupBy.Count}]"));
+
+        string OutputField(string? raw, string location)
+        {
+            if (query.GroupBy.Count == 0) return SourceField(raw, location);
+            var field = ResolveFieldAlias(from, raw);
+            if (field == "count" || query.GroupBy.Contains(field, StringComparer.OrdinalIgnoreCase)) return field;
+
+            bool HasLatest(string name) => IsSourceSpecificField(from, NormalizeField(name));
+            if (field.StartsWith("latest.", StringComparison.OrdinalIgnoreCase) && HasLatest(field["latest.".Length..]))
+                return field;
+            var hint = HasLatest(field) ? $" Use 'latest.{field}' for the value from the latest matching row." : "";
+            throw new RepositoryIndexQueryException($"{location} '{raw}': grouped results accept group keys, count, or latest.<source field>.{hint}");
+        }
+
+        foreach (var condition in input.Where ?? [])
+        {
+            var location = $"where[{query.Where.Count}]";
+            if (condition is null) throw new RepositoryIndexQueryException($"{location}: expected a filter.");
+            var field = SourceField(condition.Field, location + ".field");
+            var op = NormalizeQueryToken(condition.Op);
+            if (op is not ("eq" or "neq" or "contains" or "startswith" or "endswith" or "gt" or "gte" or "lt" or "lte" or "in" or "exists"))
+                throw new RepositoryIndexQueryException($"{location}.op '{condition.Op}': unsupported operator.");
+            if (op == "in" && condition.Values is not { Count: > 0 })
+                throw new RepositoryIndexQueryException($"{location}.values: 'in' requires a nonempty array of strings.");
+            var filter = new RepositoryIndexQueryCondition { Field = field, Op = op, Value = condition.Value, Values = [.. condition.Values ?? []] };
+            NormalizeConditionValues(filter);
+            query.Where.Add(filter);
+        }
+
+        foreach (var raw in input.Select ?? [])
+            query.Select.Add(raw?.Trim() == "*" ? "*" : OutputField(raw, $"select[{query.Select.Count}]"));
+        if (query.Select.Count == 0) query.Select = [.. GetDefaultSelect(from, query.GroupBy.Count > 0)];
+
+        foreach (var order in input.OrderBy ?? [])
+        {
+            var location = $"orderBy[{query.OrderBy.Count}]";
+            if (order is null) throw new RepositoryIndexQueryException($"{location}: expected a sort field.");
+            var field = OutputField(order.Field, location + ".field");
+            var direction = string.IsNullOrWhiteSpace(order.Direction) ? "asc" : NormalizeQueryToken(order.Direction);
+            if (direction is not ("asc" or "desc"))
+                throw new RepositoryIndexQueryException($"{location}.direction '{order.Direction}': use asc or desc.");
+            query.OrderBy.Add(new() { Field = field, Direction = direction });
+        }
+        return query;
     }
 
-    private static void NormalizeQueryFields(string from, RepositoryIndexQueryRequest query)
-    {
-        foreach (var condition in query.Where)
-        {
-            condition.Field = ResolveFieldAlias(from, condition.Field, allowAggregateFields: false);
-            NormalizeConditionValues(condition);
-        }
-
-        for (var i = 0; i < query.GroupBy.Count; i++)
-        {
-            query.GroupBy[i] = ResolveFieldAlias(from, query.GroupBy[i], allowAggregateFields: false);
-        }
-
-        for (var i = 0; i < query.Select.Count; i++)
-        {
-            query.Select[i] = ResolveFieldAlias(from, query.Select[i], allowAggregateFields: query.GroupBy.Count > 0);
-        }
-
-        foreach (var order in query.OrderBy)
-        {
-            order.Field = ResolveFieldAlias(from, order.Field, allowAggregateFields: query.GroupBy.Count > 0);
-        }
-    }
-
-    private static string ResolveFieldAlias(string from, string? field, bool allowAggregateFields)
+    private static string ResolveFieldAlias(string from, string? field)
     {
         var normalized = NormalizeField(field);
-        if (normalized == "*" ||
-            (allowAggregateFields && (normalized == "count" || normalized.StartsWith("latest.", StringComparison.OrdinalIgnoreCase))) ||
-            IsAllowedField(from, normalized))
-        {
-            return normalized;
-        }
-
         if (normalized is "label" or "labels" or "repositorylabel" or "repositorylabels")
         {
             return "repository.labels";
@@ -387,22 +372,6 @@ public sealed class RepositoryIndexQueryService
             : "." + trimmed;
     }
 
-    private static RepositoryIndexQueryResult QueryError(string? from, string message) =>
-        new(
-            string.IsNullOrWhiteSpace(from) ? "invalid" : from.Trim(),
-            ScannedRepositories: 0,
-            MatchedRows: 0,
-            Truncated: false,
-            Offset: 0,
-            Limit: DefaultQueryLimit,
-            Index: new RepositoryIndexQueryIndexInfo(false, 0, 0, 0, null),
-            Warnings:
-            [
-                message,
-                "Call svnhub_index_query_schema with the source to look up its fields and examples.",
-            ],
-            Rows: []);
-
     private static IReadOnlyList<string> GetDefaultSelect(string from, bool isGrouped)
     {
         if (isGrouped)
@@ -421,60 +390,6 @@ public sealed class RepositoryIndexQueryService
         };
     }
 
-    private static void ValidateQuery(string from, RepositoryIndexQueryRequest query)
-    {
-        foreach (var condition in query.Where)
-        {
-            ValidateField(from, condition.Field, allowAggregateFields: false);
-            var op = NormalizeQueryToken(condition.Op);
-            if (op is not ("eq" or "neq" or "contains" or "startswith" or "endswith" or "gt" or "gte" or "lt" or "lte" or "in" or "exists"))
-            {
-                throw new InvalidOperationException($"Unsupported query operator: {condition.Op}");
-            }
-
-            if (op == "in" && condition.Values.Count == 0)
-            {
-                throw new InvalidOperationException("Operator 'in' requires values.");
-            }
-        }
-
-        foreach (var field in query.GroupBy)
-        {
-            ValidateField(from, field, allowAggregateFields: false);
-        }
-
-        var grouped = query.GroupBy.Count > 0;
-        foreach (var field in query.Select.Where(f => f != "*"))
-        {
-            ValidateField(from, field, allowAggregateFields: grouped);
-        }
-
-        foreach (var order in query.OrderBy)
-        {
-            ValidateField(from, order.Field, allowAggregateFields: grouped);
-            if (!string.IsNullOrWhiteSpace(order.Direction) &&
-                !string.Equals(order.Direction, "asc", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(order.Direction, "desc", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("Query order direction must be asc or desc.");
-            }
-        }
-    }
-
-    private static void ValidateField(string from, string field, bool allowAggregateFields)
-    {
-        var normalized = NormalizeField(field);
-        if (allowAggregateFields && (normalized == "count" || normalized.StartsWith("latest.", StringComparison.OrdinalIgnoreCase)))
-        {
-            return;
-        }
-
-        if (!IsAllowedField(from, normalized))
-        {
-            throw new InvalidOperationException($"Field '{field}' is not allowed for index query source '{DisplaySource(from)}'.");
-        }
-    }
-
     private static bool IsAllowedField(string from, string field)
     {
         if (field is "repository.name" or "repository.createdat" or "repository.labels" or
@@ -487,6 +402,11 @@ public sealed class RepositoryIndexQueryService
             return true;
         }
 
+        return IsSourceSpecificField(from, field);
+    }
+
+    private static bool IsSourceSpecificField(string from, string field)
+    {
         return from switch
         {
             "repositories" => field is "latest.revision" or "latest.author" or "latest.date" or "latest.message",
@@ -524,6 +444,8 @@ public sealed class RepositoryIndexQueryService
 
 }
 
+public sealed class RepositoryIndexQueryException(string message) : Exception(message);
+
 public sealed class RepositoryIndexQueryRequest
 {
     public string From { get; set; } = "repositories";
@@ -546,6 +468,7 @@ public sealed class RepositoryIndexQueryCondition
 {
     public string Field { get; set; } = "";
     public string Op { get; set; } = "eq";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Value { get; set; }
     public List<string> Values { get; set; } = [];
 }

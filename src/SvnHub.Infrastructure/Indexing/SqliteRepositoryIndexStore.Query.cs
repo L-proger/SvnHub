@@ -14,7 +14,6 @@ public sealed partial class SqliteRepositoryIndexStore
         IReadOnlyList<Repository> repositories, IReadOnlyList<Repository> readableRepositories,
         RepositoryAccessEvaluator.EvaluationContext access, int offset, int limit, CancellationToken cancellationToken)
     {
-        if (repositories.Count == 0) return new(0, []);
         await EnsureInitializedAsync(cancellationToken);
         using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
@@ -43,10 +42,11 @@ public sealed partial class SqliteRepositoryIndexStore
         })));
         var table = new IndexQuerySource(source);
         var predicates = new List<string> { table.Visibility };
-        foreach (var condition in query.Where)
+        for (var i = 0; i < query.Where.Count; i++)
         {
+            var condition = query.Where[i];
             var column = table.Field(condition.Field);
-            predicates.Add(FilterSql(command, column, condition));
+            predicates.Add(FilterSql(command, column, condition, i));
             // Restrict the indexed target ID before resolving names and applying target ACLs.
             if (column.Name == "external.targetRepositoryName" && condition.Op.Trim().ToLowerInvariant() is "eq" or "in")
             {
@@ -69,6 +69,7 @@ public sealed partial class SqliteRepositoryIndexStore
         var selected = query.Select.Contains("*") ? fields.Values.ToArray() : query.Select.Select(OutputField).Distinct().ToArray();
         var order = query.OrderBy.Select(o => (Field: OutputField(o.Field),
             Desc: string.Equals(o.Direction, "desc", StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (repositories.Count == 0) return new(0, []);
         command.CommandText = grouped
             ? $"select count(*) from (select 1 {sourceSql} group by {partition})"
             : $"select count(*) {sourceSql}";
@@ -119,7 +120,7 @@ public sealed partial class SqliteRepositoryIndexStore
         return name;
     }
 
-    private static string FilterSql(SqliteCommand command, QueryField field, RepositoryIndexQueryCondition condition)
+    private static string FilterSql(SqliteCommand command, QueryField field, RepositoryIndexQueryCondition condition, int index)
     {
         var op = condition.Op.Trim().ToLowerInvariant();
         var expr = field.Sql;
@@ -135,7 +136,7 @@ public sealed partial class SqliteRepositoryIndexStore
         }
         else if (op == "in")
         {
-            var values = condition.Values.Select(field.Parse);
+            var values = condition.Values.Select((value, n) => field.Parse(value, $"where[{index}].values[{n}]"));
             predicate = $"{expr} in (select value from json_each({Bind(command, JsonSerializer.Serialize(values))}))";
         }
         else
@@ -145,7 +146,7 @@ public sealed partial class SqliteRepositoryIndexStore
                 "eq" => "is", "neq" => labels ? "is" : "is not", "gt" => ">", "gte" => ">=",
                 "lt" => "<", "lte" => "<=", _ => throw new ArgumentException("Unsupported index comparison.")
             };
-            predicate = $"{expr} {comparison} {Bind(command, field.Parse(condition.Value))}";
+            predicate = $"{expr} {comparison} {Bind(command, field.Parse(condition.Value, $"where[{index}].value"))}";
         }
         if (!labels) return predicate;
         var exists = op == "neq" ? "not exists" : "exists";
@@ -165,7 +166,7 @@ public sealed partial class SqliteRepositoryIndexStore
             _ => reader.GetValue(i)
         };
 
-        public object? Parse(string? value)
+        public object? Parse(string? value, string location)
         {
             if (value == null) return null;
             return Kind switch
@@ -173,7 +174,7 @@ public sealed partial class SqliteRepositoryIndexStore
                 FieldKind.Number when long.TryParse(value, CultureInfo.InvariantCulture, out var number) => number,
                 FieldKind.Boolean when bool.TryParse(value, out var flag) => flag ? 1 : 0,
                 FieldKind.Date when DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) => FormatDate(date),
-                FieldKind.Number or FieldKind.Boolean or FieldKind.Date => throw new ArgumentException($"Invalid value for {Name}: '{value}'."),
+                FieldKind.Number or FieldKind.Boolean or FieldKind.Date => throw new RepositoryIndexQueryException($"{location} '{value}': {Name} expects a {Kind.ToString().ToLowerInvariant()} value."),
                 _ => value
             };
         }

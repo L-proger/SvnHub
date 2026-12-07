@@ -1,4 +1,12 @@
+using System.IO.Pipelines;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using SvnHub.App.Services;
+using SvnHub.Web.Mcp;
 
 namespace SvnHub.Mcp.Tests;
 
@@ -14,6 +22,76 @@ public sealed class IndexQueryTests : RepositoryFixture
             [new("a.txt", "/a.txt", false), new("b.txt", "/b.txt", false), new("hidden.txt", "/private/hidden.txt", false)],
             [new("/", "dir", "key", "value")], [new("/", "lib", "/lib", "^/lib", null, null, false, "^/lib lib", Repo.Id, "/lib")]);
         await Index.MarkScanSucceededAsync(Repo.Id, 2, 2, now);
+    }
+
+    [Fact]
+    public async Task PublishedExamplesExecuteAndKeepTheirDocumentedInput()
+    {
+        await Seed();
+        var now = DateTimeOffset.UtcNow;
+        await Index.SaveRevisionAsync(Repo.Id, new(3, now, "sergey.serb", "latest match"), [new("M", "/public")]);
+        var schema = SvnHubMcpTools.GetIndexQuerySchema();
+        var before = JsonSerializer.Serialize(schema.Examples);
+        foreach (var example in schema.Examples)
+        {
+            var result = await Queries.QueryAsync(example.Query, UserId);
+            if (example.Query.From == "commits" && example.Query.GroupBy.Count > 0)
+            {
+                var row = Assert.Single(result.Rows);
+                Assert.Equal(Repo.Name, row["repository.name"]);
+                Assert.Equal(1L, row["count"]);
+                Assert.Equal(3L, row["latest.commit.revision"]);
+                Assert.NotNull(row["latest.commit.date"]);
+                Assert.Equal("latest match", row["latest.commit.message"]);
+            }
+        }
+        Assert.Equal(before, JsonSerializer.Serialize(schema.Examples));
+    }
+
+    [Fact]
+    public async Task McpDistinguishesInvalidGroupSortFromZeroMatches()
+    {
+        await Seed();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var input = new Pipe();
+        var output = new Pipe();
+        using var services = new ServiceCollection().AddSingleton(Queries).AddSingleton<IHttpContextAccessor>(Http).BuildServiceProvider();
+        var tool = McpServerTool.Create(typeof(SvnHubMcpTools).GetMethod(nameof(SvnHubMcpTools.IndexQueryAsync))!,
+            (object?)null, new() { Services = services });
+        await using var server = McpServer.Create(new StreamServerTransport(input.Reader.AsStream(), output.Writer.AsStream()),
+            new() { ToolCollection = [tool] }, serviceProvider: services);
+        var running = server.RunAsync(timeout.Token);
+        await using (var client = await McpClient.CreateAsync(new StreamClientTransport(input.Writer.AsStream(), output.Reader.AsStream()),
+            cancellationToken: timeout.Token))
+        {
+            Task<CallToolResult> Call(object query) => client.CallToolAsync("svnhub_index_query",
+                new Dictionary<string, object?> { ["query"] = query }, cancellationToken: timeout.Token).AsTask();
+
+            var invalid = await Call(new { from = "commits", groupBy = new[] { "repositoryName" }, orderBy = new[] { new { field = "date" } } });
+            Assert.True(invalid.IsError);
+            var error = Assert.IsType<TextContentBlock>(Assert.Single(invalid.Content)).Text;
+            Assert.Contains("orderBy[0].field 'date'", error);
+            Assert.Contains("latest.commit.date", error);
+            Assert.DoesNotContain("matchedRows", error);
+
+            var empty = await Call(new { from = "commits", where = new[] { new { field = "author", op = "in", values = new[] { "nobody" } } }, limit = 0 });
+            Assert.False(empty.IsError == true);
+            using var json = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(empty.Content)).Text);
+            Assert.Equal(0, json.RootElement.GetProperty("matchedRows").GetInt32());
+        }
+        await input.Writer.CompleteAsync();
+        await running.WaitAsync(timeout.Token);
+    }
+
+    [Theory]
+    [InlineData("author", "latest.commit.author")]
+    [InlineData("latest.commit.invalid", "latest.commit.invalid")]
+    public async Task InvalidGroupSelectionNamesTheOriginalField(string field, string expected)
+    {
+        var error = await Assert.ThrowsAsync<RepositoryIndexQueryException>(() => Queries.QueryAsync(new()
+            { From = "commits", GroupBy = ["repositoryName"], Select = [field] }, UserId));
+        Assert.Contains($"select[0] '{field}'", error.Message);
+        Assert.Contains(expected, error.Message);
     }
 
     [Fact]
