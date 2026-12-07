@@ -134,7 +134,7 @@ builder.Services
             Description = "Read-only access to repositories visible to the authenticated SvnHub user.",
         };
         o.ServerInstructions =
-            "Use these tools to inspect SVN repositories and SvnHub issues. List issues without a repository name to search across readable repositories. Do not assume binary or oversized files have previewable contents.";
+            "Use these tools to inspect SVN repositories and SvnHub issues. For counts use limit=0. Fetch another page only if the user needs more items. Omit repoName to search issues across readable repositories. Use svnhub_stat_path for file metadata and svnhub_read_file for text.";
     })
     .WithHttpTransport(o =>
     {

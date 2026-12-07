@@ -8,7 +8,6 @@ namespace SvnHub.Infrastructure.Storage;
 
 public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
 {
-    private const int PageSize = 25;
     private const string SummaryColumns = """
         number, title, author, created, closed, labels, assignee,
         (select count(*) from issue_activity a
@@ -57,8 +56,9 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
-    public IssueList List(IReadOnlyCollection<Guid> repositories, IssueListFilter filter, int page)
+    public IssueList List(IReadOnlyCollection<Guid> repositories, IssueListFilter filter, int page, int pageSize = 25)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(pageSize);
         if (repositories.Count == 0) return new([], 0, 0, 1, 1);
         var fromWhere = """
             from issues i where i.repo in (select value from json_each($repositories))
@@ -100,8 +100,9 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
             openCount = counts.GetInt32(0);
             closedCount = counts.GetInt32(1);
         }
+        if (pageSize == 0) return new([], openCount, closedCount, 1, 1);
         var total = filter.Closed switch { true => closedCount, false => openCount, null => openCount + closedCount };
-        var pages = Math.Max(1, (int)Math.Ceiling(total / (double)PageSize));
+        var pages = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
         page = Math.Clamp(page, 1, pages);
         if (filter.Closed is bool closed)
         {
@@ -109,8 +110,8 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
             command.Parameters.AddWithValue("$closed", closed);
         }
         command.CommandText = $"select {SummaryColumns}, i.repo {fromWhere} order by created desc, number desc, i.repo limit $limit offset $offset";
-        command.Parameters.AddWithValue("$limit", PageSize);
-        command.Parameters.AddWithValue("$offset", (page - 1) * PageSize);
+        command.Parameters.AddWithValue("$limit", pageSize);
+        command.Parameters.AddWithValue("$offset", (page - 1) * pageSize);
         using var reader = command.ExecuteReader();
         var rows = new List<IssueSummary>();
         while (reader.Read())
@@ -118,13 +119,24 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
         return new(rows, openCount, closedCount, page, pages);
     }
 
-    public IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null)
+    public IssueCard? FindCard(Guid repository, int number)
+    {
+        using var connection = Open();
+        using var command = Command(connection, repository);
+        command.CommandText = "select title, closed, assignee from issues where repo = $repo and number = $number";
+        command.Parameters.AddWithValue("$number", number);
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(row.GetString(0), row.GetBoolean(1), row.IsDBNull(2) ? null : row.GetGuid(2)) : null;
+    }
+
+    public IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null, IssueParts parts = IssueParts.All)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = Command(connection, repository, transaction);
         command.Parameters.AddWithValue("$number", number);
-        command.CommandText = $"select {SummaryColumns}, body, version from issues i where repo = $repo and number = $number";
+        var bodyColumn = parts.HasFlag(IssueParts.Description) ? "body" : "''";
+        command.CommandText = $"select {SummaryColumns}, {bodyColumn}, version from issues i where repo = $repo and number = $number";
         IssueSummary issue;
         string body;
         int version;
@@ -135,39 +147,47 @@ public sealed class SqliteRepositoryIssueStore : IRepositoryIssueStore
             body = row.GetString(8);
             version = row.GetInt32(9);
         }
-        command.CommandText = "select id, kind, author, date, body from issue_activity where repo = $repo and issue = $number";
-        if (beforeActivityId.HasValue)
-        {
-            command.CommandText += " and id < $before";
-            command.Parameters.AddWithValue("$before", beforeActivityId.Value);
-        }
-        if (latestActivityLimit.HasValue)
-        {
-            command.CommandText += " order by id desc limit $limit";
-            command.Parameters.AddWithValue("$limit", latestActivityLimit.Value);
-        }
-        else
-        {
-            command.CommandText += " order by id";
-        }
         var activity = new List<IssueActivity>();
-        using (var reader = command.ExecuteReader())
+        if (parts.HasFlag(IssueParts.Activity))
         {
-            while (reader.Read())
-                activity.Add(new(reader.GetInt64(0), (IssueActivityKind)reader.GetInt32(1), reader.GetGuid(2),
-                    DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
+            command.CommandText = "select id, kind, author, date, body from issue_activity where repo = $repo and issue = $number";
+            if (beforeActivityId.HasValue)
+            {
+                command.CommandText += " and id < $before";
+                command.Parameters.AddWithValue("$before", beforeActivityId.Value);
+            }
+            if (latestActivityLimit.HasValue)
+            {
+                command.CommandText += " order by id desc limit $limit";
+                command.Parameters.AddWithValue("$limit", latestActivityLimit.Value);
+            }
+            else
+            {
+                command.CommandText += " order by id";
+            }
+            using (var reader = command.ExecuteReader())
+            {
+                while (reader.Read())
+                    activity.Add(new(reader.GetInt64(0), (IssueActivityKind)reader.GetInt32(1), reader.GetGuid(2),
+                        DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
+            }
         }
-        command.CommandText = "select id, filename, activity from issue_attachments where repo = $repo and issue = $number";
-        if (latestActivityLimit.HasValue || beforeActivityId.HasValue)
-        {
-            command.CommandText += " and (activity is null or activity in (select value from json_each($activities)))";
-            command.Parameters.AddWithValue("$activities", JsonSerializer.Serialize(activity.Select(a => a.Id)));
-        }
-        command.CommandText += " order by id";
-        using var attachments = command.ExecuteReader();
         var files = new List<IssueAttachment>();
-        while (attachments.Read())
-            files.Add(new(attachments.GetInt64(0), attachments.GetString(1), attachments.IsDBNull(2) ? null : attachments.GetInt64(2)));
+        if (parts.HasFlag(IssueParts.Attachments))
+        {
+            command.CommandText = "select id, filename, activity from issue_attachments where repo = $repo and issue = $number";
+            if (!parts.HasFlag(IssueParts.Activity))
+                command.CommandText += " and activity is null";
+            else if (latestActivityLimit.HasValue || beforeActivityId.HasValue)
+            {
+                command.CommandText += " and (activity is null or activity in (select value from json_each($activities)))";
+                command.Parameters.AddWithValue("$activities", JsonSerializer.Serialize(activity.Select(a => a.Id)));
+            }
+            command.CommandText += " order by id";
+            using var attachments = command.ExecuteReader();
+            while (attachments.Read())
+                files.Add(new(attachments.GetInt64(0), attachments.GetString(1), attachments.IsDBNull(2) ? null : attachments.GetInt64(2)));
+        }
         return new(issue, body, version, activity, files.ToLookup(file => file.ActivityId));
     }
 

@@ -1,9 +1,12 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Server;
 using SvnHub.App.Configuration;
 using SvnHub.App.Services;
+using SvnHub.App.Storage;
+using SvnHub.App.Support;
 using SvnHub.App.System;
 using SvnHub.Domain;
 using SvnHub.Web.Support;
@@ -24,25 +27,43 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description("List SVN repositories visible to the authenticated SvnHub user.")]
-    public static IReadOnlyList<McpRepositoryInfo> ListRepositories(
-        RepositoryService repositories,
-        AccessService access,
-        IHttpContextAccessor httpContextAccessor)
+    [Description("Count or list SVN repositories visible to the authenticated user. To answer how many repositories there are, call with limit=0 and read total. For a list, items contains a page sorted by repository name. Increase offset by the number of items returned to read the next page.")]
+    public static McpRepositoryPage ListRepositories(
+        IPortalStore portal,
+        IHttpContextAccessor httpContextAccessor,
+        [Description("Maximum number of items. Defaults to 25. Use 0 for count only. Maximum 100.")] int limit = 25,
+        [Description("Number of visible repositories to skip. Defaults to 0.")] int offset = 0,
+        [Description("Exact repository label, case-insensitive.")] string? label = null,
+        [Description("Substring of the repository name, case-insensitive.")] string? nameContains = null)
     {
-        var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
-
-        return repositories.List()
+        ValidatePage(limit, offset);
+        label = NullIfWhiteSpace(label);
+        nameContains = NullIfWhiteSpace(nameContains);
+        var userId = GetCurrentUserId(httpContextAccessor);
+        var snapshot = portal.Read();
+        var permissions = RepositoryAccessEvaluator.CreateContext(snapshot, userId);
+        var visible = snapshot.Repositories
+            .Where(r => nameContains is null || r.Name.Contains(nameContains, StringComparison.OrdinalIgnoreCase))
+            .Where(r => label is null || RepositoryLabels.Contains(r.Labels, label))
             .Select(r => (Repository: r, RootAccess: permissions.GetAccess(r.Id, "/")))
-            .Where(item => item.RootAccess >= AccessLevel.Read)
+            .Where(item => item.RootAccess >= AccessLevel.Read);
+        if (limit == 0) return new(visible.Count(), []);
+
+        var repositories = visible.ToArray();
+        var items = repositories
+            .OrderBy(item => item.Repository.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Repository.Id)
+            .Skip(offset)
+            .Take(limit)
             .Select(item => new McpRepositoryInfo(
                 item.Repository.Name,
                 item.Repository.CreatedAt,
-                SvnHub.App.Support.RepositoryLabels.Normalize(item.Repository.Labels),
+                RepositoryLabels.Normalize(item.Repository.Labels),
                 item.RootAccess.ToString(),
                 item.Repository.IncludeInheritedContentGrants,
                 item.Repository.IncludeInheritedManagementGrants))
             .ToArray();
+        return new(repositories.Length, items);
     }
 
     [McpServerTool(
@@ -50,7 +71,7 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description("List one repository directory at a revision, filtered by SvnHub read permissions. Omit revision or pass 0 for HEAD.")]
+    [Description("List immediate readable children of a directory. Use limit=0 for total only. For one known path use svnhub_stat_path.")]
     public static McpTreeResult ListTree(
         [Description("Repository name.")] string repoName,
         RepositoryService repositories,
@@ -59,8 +80,11 @@ public sealed partial class SvnHubMcpTools
         IHttpContextAccessor httpContextAccessor,
         CancellationToken cancellationToken,
         [Description("Repository path. Use / for root.")] string? path = null,
-        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision = null)
+        [Description("Optional revision. Omit, null, or 0 means HEAD. Positive values open that exact revision.")] long? revision = null,
+        [Description("Page size, 0 to 100.")] int limit = 25,
+        [Description("Number of entries to skip.")] int offset = 0)
     {
+        ValidatePage(limit, offset);
         var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
         var normalizedPath = RepositoryPath.Normalize(path);
@@ -69,12 +93,25 @@ public sealed partial class SvnHubMcpTools
         using var reader = svnlook.OpenRevision(repo.LocalPath, revision is 0 ? null : revision, cancellationToken);
         var entries = reader.ListTree(normalizedPath, recursive: false, includeSizes: false);
 
-        var rows = entries
-            .Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read)
-            .Select(e => new McpTreeEntry(e.Name, e.Path, e.IsDirectory))
-            .ToArray();
+        var visible = entries.Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read);
+        var (total, page) = TakePage(visible, limit, offset);
+        var rows = page.Select(e => new McpTreeEntry(e.Name, e.Path, e.IsDirectory)).ToArray();
+        return new(repo.Name, normalizedPath, reader.Revision, total, rows);
+    }
 
-        return new McpTreeResult(repo.Name, normalizedPath, reader.Revision, rows);
+    [McpServerTool(Name = "svnhub_stat_path", ReadOnly = true, Destructive = false, OpenWorld = false)]
+    [Description("Check whether a path exists in live SVN and get its kind and file size in bytes. Omit revision or pass 0 for HEAD.")]
+    public static McpPathStat StatPath(string repoName, string path, RepositoryService repositories, AccessService access,
+        ISvnLookClient svnlook, IHttpContextAccessor http, CancellationToken cancellationToken, long? revision = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (path.Split('/').Any(segment => segment is "." or "..")) throw new ArgumentException("Use an absolute repository path.");
+        var repo = GetRepository(repositories, repoName);
+        var normalizedPath = RepositoryPath.Normalize(path);
+        RequireRead(access.CreateEvaluationContext(GetCurrentUserId(http)), repo, normalizedPath);
+        using var reader = svnlook.OpenRevision(repo.LocalPath, revision is 0 ? null : revision, cancellationToken);
+        var entry = reader.GetEntry(normalizedPath);
+        return new(reader.Revision, entry != null, entry is null ? null : entry.IsDirectory ? "directory" : "file", entry?.SizeBytes);
     }
 
     [McpServerTool(
@@ -212,7 +249,7 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description("Get an SVN diff for a revision and optional repository path.")]
+    [Description("List changed paths and actions in one revision. Use view=patch only when you need the actual changed lines.")]
     public static async Task<McpDiffResult> GetDiffAsync(
         [Description("Repository name.")] string repoName,
         [Description("Revision to diff.")] long revision,
@@ -222,7 +259,10 @@ public sealed partial class SvnHubMcpTools
         IHttpContextAccessor httpContextAccessor,
         CancellationToken cancellationToken,
         [Description("Repository path. Use / for the whole revision.")] string? path = null,
-        [Description("Maximum characters to return. Defaults to 200000 and caps at 2097152.")] int? maxChars = null)
+        [Description("Maximum characters to return. Defaults to 200000 and caps at 2097152. Only for view=patch.")] int? maxChars = null,
+        [Description("files (default) or patch.")] string view = "files",
+        [Description("Files per page, 0 to 100. Use 0 for total only.")] int limit = 25,
+        [Description("Number of changed entries to skip in files view.")] int offset = 0)
     {
         if (revision <= 0)
         {
@@ -232,6 +272,22 @@ public sealed partial class SvnHubMcpTools
         var permissions = access.CreateEvaluationContext(GetCurrentUserId(httpContextAccessor));
         var repo = GetRepository(repositories, repoName);
         var normalizedPath = RepositoryPath.Normalize(path);
+        if (string.Equals(view, "files", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidatePage(limit, offset);
+            RequireRead(permissions, repo, normalizedPath);
+            using var reader = svnlook.OpenRevision(repo.LocalPath, revision, cancellationToken);
+            var prefix = normalizedPath == "/" ? "/" : normalizedPath + "/";
+            var visible = reader.ChangedPaths()
+                .Where(c => c.Path == normalizedPath || c.Path.StartsWith(prefix, StringComparison.Ordinal))
+                .Where(c => permissions.GetAccess(repo.Id, c.Path) >= AccessLevel.Read);
+            var (total, page) = TakePage(visible, limit, offset);
+            var files = page
+                .Select(c => c.Action is "A" or "D" ? c : c with { Action = "M" }).ToArray();
+            return new(repo.Name, normalizedPath, revision, Total: total, Files: files);
+        }
+        if (!string.Equals(view, "patch", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Use files or patch for view.");
         if (!permissions.CanReadSubtree(repo.Id, normalizedPath))
             throw new UnauthorizedAccessException("Read access denied.");
 
@@ -243,7 +299,26 @@ public sealed partial class SvnHubMcpTools
 
         var charLimit = Math.Clamp(maxChars ?? DefaultMaxDiffChars, 1, MaxDiffChars);
         var diff = await svnlook.GetDiffAsync(repo.LocalPath, normalizedPath, revision, charLimit, cancellationToken);
-        return new McpDiffResult(repo.Name, normalizedPath, revision, diff.Text, diff.Truncated);
+        return new McpDiffResult(repo.Name, normalizedPath, revision, Diff: diff.Text, Truncated: diff.Truncated);
+    }
+
+    private static (int Total, List<T> Items) TakePage<T>(IEnumerable<T> visible, int limit, int offset)
+    {
+        var page = new List<T>(limit);
+        var total = 0;
+        foreach (var entry in visible)
+        {
+            if (total >= offset && page.Count < limit) page.Add(entry);
+            total++;
+        }
+        return (total, page);
+    }
+
+    private static void ValidatePage(int limit, int offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
     }
 
     private static Guid GetCurrentUserId(IHttpContextAccessor httpContextAccessor)
@@ -293,6 +368,8 @@ public sealed partial class SvnHubMcpTools
     }
 }
 
+public sealed record McpRepositoryPage(int Total, IReadOnlyList<McpRepositoryInfo> Items);
+
 public sealed record McpRepositoryInfo(
     string Name,
     DateTimeOffset CreatedAt,
@@ -305,7 +382,10 @@ public sealed record McpTreeResult(
     string Repository,
     string Path,
     long Revision,
+    int Total,
     IReadOnlyList<McpTreeEntry> Entries);
+
+public sealed record McpPathStat(long Revision, bool Exists, string? Kind, long? SizeBytes);
 
 public sealed record McpTreeEntry(string Name, string Path, bool IsDirectory);
 
@@ -341,5 +421,7 @@ public sealed record McpDiffResult(
     string Repository,
     string Path,
     long Revision,
-    string Diff,
-    bool Truncated);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Total = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SvnChangedPath>? Files = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Diff = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null);

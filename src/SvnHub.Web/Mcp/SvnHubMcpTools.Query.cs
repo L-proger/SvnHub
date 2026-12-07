@@ -12,44 +12,9 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description(
-        "Run a safe declarative query against the SvnHub SQLite metadata index. " +
-        "This tool never reads live SVN repositories. It searches indexed revisions, changed paths, HEAD tree entries, directory/root properties, and svn:externals declarations, so results can be incomplete when the index is behind HEAD. " +
-        "Use from=repositories for one row per visible indexed repository with latest visible indexed commit and index status fields. " +
-        "Use from=commits for indexed revision rows. Use from=changedPaths for indexed changed-path rows. " +
-        "Use from=tree for current HEAD file/folder existence by path, name, extension, and isDirectory. " +
-        "tree.extension result values include the leading dot, for example .pri, but filters accept either pri or .pri for eq/neq/in. " +
-        "Use from=properties for current HEAD SVN properties on repository root and directories only; file properties are not indexed. " +
-        "Use from=externals for current HEAD svn:externals declarations; repository.name is the repository declaring the external, while external.targetRepositoryName and external.targetRepositoryPath identify a registered SvnHub target when it can be resolved and read by the user. Exact eq/in filters on targetRepositoryName use the reverse index and are the preferred way to find where a repository is referenced. External targets are not scanned recursively. " +
-        "This tool does not read file contents, file sizes, or diffs; use svnhub_read_file, svnhub_list_tree, and svnhub_get_diff for live details. " +
-        "Query shape: {from, scan?, where?, select?, groupBy?, orderBy?, limit?, offset?}. " +
-        "scan supports repositoryNames and repositoryNameContains. " +
-        "Repository labels are available on every source as repository.labels. Aliases label and labels are accepted; eq/in match any label in the repository label list. " +
-        "Pagination: default limit is 100, maximum limit is 1000, default offset is 0. If truncated=true, matchedRows is the real total count; repeat the same query with a higher limit or with offset=previous offset+limit until truncated=false. For all rows over 1000, use multiple pages with a stable orderBy. " +
-        "Operators: eq, neq, contains, startsWith, endsWith, gt, gte, lt, lte, in, exists. " +
-        "Aliases are accepted as standalone fields: repositoryName, label, labels, revision, author, date, message, path, action, name, value, nodeKind, extension, isDirectory, targetPath, resolvedPath, url, targetRepository, targetRepositoryName, targetRepositoryPath, isPinned. Do not combine aliases with slash characters. " +
-        "Example repositories where latest visible indexed commit is by user: {\"from\":\"repositories\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"select\":[\"repositoryName\",\"revision\",\"author\",\"date\",\"message\",\"indexed.remainingRevisions\"]}. " +
-        "Example repositories with label PewCB: {\"from\":\"repositories\",\"where\":[{\"field\":\"label\",\"op\":\"eq\",\"value\":\"PewCB\"}],\"select\":[\"repositoryName\",\"labels\",\"revision\",\"author\"]}. " +
-        "Example repositories where user participated: {\"from\":\"commits\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"groupBy\":[\"repositoryName\"],\"select\":[\"repositoryName\",\"count\",\"latest.commit.revision\",\"latest.commit.date\",\"latest.commit.message\"]}. " +
-        "Example changed paths by user: {\"from\":\"changedPaths\",\"where\":[{\"field\":\"author\",\"op\":\"eq\",\"value\":\"USER\"}],\"select\":[\"repositoryName\",\"revision\",\"date\",\"author\",\"action\",\"path\"]}. " +
-        "Example repositories with README.md in HEAD: {\"from\":\"tree\",\"where\":[{\"field\":\"name\",\"op\":\"eq\",\"value\":\"README.md\"}],\"select\":[\"repositoryName\",\"path\",\"isDirectory\"]}. " +
-        "Example repositories with .pri files in HEAD: {\"from\":\"tree\",\"where\":[{\"field\":\"extension\",\"op\":\"eq\",\"value\":\"pri\"}],\"groupBy\":[\"repositoryName\"],\"select\":[\"repositoryName\",\"count\"]}. " +
-        "Example directory properties: {\"from\":\"properties\",\"where\":[{\"field\":\"name\",\"op\":\"eq\",\"value\":\"svn:externals\"}],\"select\":[\"repositoryName\",\"path\",\"nodeKind\",\"name\",\"value\"]}. " +
-        "Example repositories that reference another registered repository: {\"from\":\"externals\",\"where\":[{\"field\":\"targetRepositoryName\",\"op\":\"eq\",\"value\":\"TARGET_REPOSITORY\"}],\"select\":[\"repositoryName\",\"parentPath\",\"resolvedPath\",\"targetRepositoryName\",\"targetRepositoryPath\",\"isPinned\"]}. " +
-        "Example unpinned externals: {\"from\":\"externals\",\"where\":[{\"field\":\"isPinned\",\"op\":\"eq\",\"value\":\"false\"}],\"select\":[\"repositoryName\",\"parentPath\",\"targetPath\",\"url\",\"isPinned\",\"raw\"]}. " +
-        "Call svnhub_index_query_schema for the full schema and examples.")]
+    [Description("Query indexed SVN metadata across repositories. The index can lag behind HEAD. For counts set limit=0 and read matchedRows. For rows select only the fields needed. Use svnhub_index_query_schema with a source for fields and examples.")]
     public static async Task<RepositoryIndexQueryResult> IndexQueryAsync(
-        [Description(
-            "Index query object. Sources: repositories, commits, changedPaths, tree, properties, externals. " +
-            "Use limit and offset for pagination. Default limit is 100, max limit is 1000. If the result has truncated=true, use matchedRows to know the total and request the next page with offset += limit. For datasets over 1000 rows, make multiple calls with the same where/select/orderBy and increasing offset. " +
-            "Common fields: repository.name, repository.createdAt, repository.labels, repository.rootAccess, repository.inheritedContentGrants, repository.inheritedManagementGrants, indexed.headRevision, indexed.revision, indexed.headTreeRevision, indexed.propertiesRevision, indexed.externalsRevision, indexed.remainingRevisions, indexed.complete, indexed.lastSuccessAt, indexed.lastError, indexed.isMissing. " +
-            "repositories fields: latest.revision, latest.author, latest.date, latest.message. " +
-            "commits fields: commit.revision, commit.author, commit.date, commit.message, commit.changedPaths, commit.changedPathCount. " +
-            "changedPaths fields: commit.revision, commit.author, commit.date, commit.message, change.action, change.path. " +
-            "tree fields: tree.revision, tree.path, tree.name, tree.extension, tree.isDirectory. tree.extension returns values with a leading dot, for example .pri; filters accept pri or .pri. " +
-            "properties fields: property.snapshotRevision, property.path, property.nodeKind, property.name, property.value. Properties are indexed only on root and directories. " +
-            "externals fields: external.snapshotRevision, external.parentPath, external.targetPath, external.resolvedPath, external.url, external.targetRepositoryName, external.targetRepositoryPath, external.revision, external.pegRevision, external.isPinned, external.raw. repository.name is the declaring repository. Use targetRepositoryName eq/in for an indexed reverse lookup. " +
-            "Aliases, each used as its own field string: repositoryName, label, labels, inheritedContentGrants, inheritedManagementGrants, revision, author, date, message, path, action, name, value, nodeKind, extension, isDirectory, targetPath, resolvedPath, url, targetRepository, targetRepositoryName, targetRepositoryPath, isPinned. label/labels match repository.labels. Never send repositoryName/name.")]
+        [Description("""Example: {"from":"commits","where":[{"field":"author","op":"eq","value":"alice"}],"limit":0}. Sources: repositories, commits, changedPaths, tree, properties, externals.""")]
         RepositoryIndexQueryRequest query,
         RepositoryIndexQueryService indexQuery,
         IHttpContextAccessor httpContextAccessor,
@@ -64,12 +29,26 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description("Return the svnhub_index_query schema, supported fields, aliases, operators, index-only warning, and example queries.")]
-    public static McpIndexQuerySchemaResult GetIndexQuerySchema()
+    [Description("Look up fields, aliases and examples for one index query source. Omit source for the full reference.")]
+    public static McpIndexQuerySchemaResult GetIndexQuerySchema(string? source = null)
     {
-        return new McpIndexQuerySchemaResult(
+        if (string.IsNullOrWhiteSpace(source)) return IndexSchema;
+        var selected = IndexSchema.Sources.FirstOrDefault(s => string.Equals(s.From, source.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException("Unknown source. Use repositories, commits, changedPaths, tree, properties, or externals.");
+        return IndexSchema with
+        {
+            Sources = [selected],
+            Examples = IndexSchema.Examples.Where(e => e.Query.From == selected.From).ToArray()
+        };
+    }
+
+    private static readonly McpIndexQuerySchemaResult IndexSchema = CreateIndexSchema();
+
+    private static McpIndexQuerySchemaResult CreateIndexSchema()
+    {
+        return new(
             IndexOnly: "svnhub_index_query reads only the SvnHub SQLite metadata index. It does not read live SVN, file contents, file sizes, or diffs. Sources tree, properties, and externals use the indexed HEAD snapshot. Properties are indexed only on repository root and directories. Use warnings/index.complete to detect incomplete index coverage.",
-            Pagination: "Default limit is 100, maximum limit is 1000, default offset is 0. If truncated=true, matchedRows is the total count. Fetch all data by repeating the same query with the same where/select/groupBy/orderBy and offset increased by limit until truncated=false. Always use a stable orderBy when paging large result sets.",
+            Pagination: "Default limit is 100, maximum limit is 1000, default offset is 0. Use limit=0 for counts and read matchedRows. When more rows are needed and truncated=true, keep the same orderBy and increase offset by limit.",
             Sources:
             [
                 new McpIndexQuerySourceSchema(

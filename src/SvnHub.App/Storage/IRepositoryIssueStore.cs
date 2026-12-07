@@ -2,8 +2,13 @@ namespace SvnHub.App.Storage;
 
 public sealed record IssueDraft(string Title, string Body, IReadOnlyList<string> Labels, Guid? Assignee);
 
+public sealed record IssueCard(string Title, bool Closed, Guid? Assignee);
+
 public sealed record IssueSummary(Guid RepositoryId, int Number, string Title, Guid Author, DateTimeOffset Created,
     bool Closed, IReadOnlyList<string> Labels, Guid? Assignee, int Comments);
+
+[Flags]
+public enum IssueParts { None = 0, Description = 1, Activity = 2, Attachments = 4, All = Description | Activity | Attachments }
 
 public enum IssueActivityKind { Comment, Closed, Reopened }
 
@@ -23,8 +28,9 @@ public sealed record IssueListFilter(bool? Closed, string Query, string Label = 
 public interface IRepositoryIssueStore
 {
     int CountOpen(Guid repository);
-    IssueList List(IReadOnlyCollection<Guid> repositories, IssueListFilter filter, int page);
-    IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null);
+    IssueList List(IReadOnlyCollection<Guid> repositories, IssueListFilter filter, int page, int pageSize = 25);
+    IssueCard? FindCard(Guid repository, int number);
+    IssueThread? Find(Guid repository, int number, int? latestActivityLimit = null, long? beforeActivityId = null, IssueParts parts = IssueParts.All);
     IssueFile? GetAttachment(Guid repository, int number, long attachmentId);
     int Create(Guid repository, Guid author, IssueDraft draft, IReadOnlyList<IssueFile> files);
     bool Edit(Guid repository, int number, int version, IssueDraft draft);

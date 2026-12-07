@@ -96,7 +96,7 @@ public sealed class RepositoryIndexQueryService
         if (from == "externals" && visibleRepositories.Length > 0)
             await _externalTargets.EnsureCurrentAsync(cancellationToken);
 
-        var limit = Math.Clamp(query.Limit ?? DefaultQueryLimit, 1, MaxQueryLimit);
+        var limit = Math.Clamp(query.Limit ?? DefaultQueryLimit, 0, MaxQueryLimit);
         var offset = Math.Max(query.Offset ?? 0, 0);
         if (query.Select.Count == 0)
             query.Select = [.. GetDefaultSelect(from, query.GroupBy.Count > 0)];
@@ -111,7 +111,7 @@ public sealed class RepositoryIndexQueryService
             return QueryError(from, ex.Message);
         }
         var nextOffset = (long)offset + limit;
-        var truncated = page.Total > nextOffset;
+        var truncated = limit > 0 && page.Total > nextOffset;
         if (truncated)
         {
             warnings.Add(
@@ -399,7 +399,7 @@ public sealed class RepositoryIndexQueryService
             Warnings:
             [
                 message,
-                "Call svnhub_index_query_schema for supported fields, aliases, operators, and examples.",
+                "Call svnhub_index_query_schema with the source to look up its fields and examples.",
             ],
             Rows: []);
 

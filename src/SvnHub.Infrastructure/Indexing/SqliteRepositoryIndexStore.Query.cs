@@ -73,7 +73,7 @@ public sealed partial class SqliteRepositoryIndexStore
             ? $"select count(*) from (select 1 {sourceSql} group by {partition})"
             : $"select count(*) {sourceSql}";
         var total = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
-        if (offset >= total) return new(total, []);
+        if (limit == 0 || offset >= total) return new(total, []);
 
         var projection = string.Join(", ", selected.Select(f => f.Sql));
         if (grouped)

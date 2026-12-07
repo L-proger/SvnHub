@@ -156,7 +156,8 @@ internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
             }
         }
         return recursive ? rows.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToArray()
-            : rows.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            : rows.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.Name, StringComparer.Ordinal).ToArray();
     }
 
     public byte[] ReadFile(string path, int maxBytes, BinaryPrefixFilter? filter = null)

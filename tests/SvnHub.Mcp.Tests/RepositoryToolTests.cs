@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 using SvnHub.App.System;
+using SvnHub.Domain;
 using SvnHub.Infrastructure.System;
 using SvnHub.Web.Mcp;
 
@@ -11,16 +12,87 @@ namespace SvnHub.Mcp.Tests;
 public sealed class RepositoryToolTests : RepositoryFixture
 {
     [Theory]
+    [InlineData("ListRepositories", "")]
     [InlineData("ListTree", "repoName")]
+    [InlineData("StatPath", "repoName,path")]
     [InlineData("ReadFile", "repoName,path")]
     [InlineData("GetHistory", "repoName")]
     [InlineData("GetDiffAsync", "repoName,revision")]
     public void SchemaRequiresOnlyMandatoryArguments(string method, string required)
     {
-        using var di = new ServiceCollection().AddSingleton(Access).AddSingleton(Repositories).AddSingleton(Options)
+        using var di = new ServiceCollection().AddSingleton(Portal).AddSingleton(Access).AddSingleton(Repositories).AddSingleton(Options)
             .AddSingleton<ISvnLookClient>(Svn).AddSingleton<IHttpContextAccessor>(Http).BuildServiceProvider();
         var tool = McpServerTool.Create(typeof(SvnHubMcpTools).GetMethod(method)!, (object?)null, new() { Services = di });
-        Assert.Equal(required.Split(','), tool.ProtocolTool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
+        var schema = tool.ProtocolTool.InputSchema;
+        var actual = schema.TryGetProperty("required", out var names) ? names.EnumerateArray().Select(p => p.GetString()).ToArray() : [];
+        Assert.Equal(required.Split(',', StringSplitOptions.RemoveEmptyEntries), actual);
+    }
+
+    [Fact]
+    public void RepositoryCountAndPagesUseTheSameVisibleSet()
+    {
+        for (int i = 30; i >= 1; i--)
+        {
+            var repo = Repo with { Id = Guid.NewGuid(), Name = $"Project{i:D2}", IsArchived = i == 30 };
+            State.Repositories.Add(repo);
+            State.PermissionRules.Add(new(Guid.NewGuid(), repo.Id, i == 29 ? "/trunk" : "/",
+                SubjectType.User, UserId, AccessLevel.Read, repo.CreatedAt));
+        }
+
+        var count = SvnHubMcpTools.ListRepositories(Portal, Http, limit: 0);
+        Assert.Equal(29, count.Total);
+        Assert.Empty(count.Items);
+        var first = SvnHubMcpTools.ListRepositories(Portal, Http);
+        Assert.Equal(count.Total, first.Total);
+        Assert.Equal(25, first.Items.Count);
+        var last = SvnHubMcpTools.ListRepositories(Portal, Http, offset: first.Items.Count);
+        Assert.Equal(count.Total, last.Total);
+        var expectedNames = Enumerable.Range(1, 28).Select(i => $"Project{i:D2}").Prepend(Repo.Name);
+        Assert.Equal(expectedNames, first.Items.Concat(last.Items).Select(r => r.Name));
+        var end = SvnHubMcpTools.ListRepositories(Portal, Http, offset: count.Total);
+        Assert.Equal(count.Total, end.Total);
+        Assert.Empty(end.Items);
+    }
+
+    [Fact]
+    public void RepositoryCountsHonorBothFilters()
+    {
+        var hidden = Repo with { Id = Guid.NewGuid(), Name = "Example hidden" };
+        State.Repositories.Add(hidden);
+        Assert.Equal(1, SvnHubMcpTools.ListRepositories(Portal, Http, 0, label: "BOARDS", nameContains: "XAM").Total);
+        Assert.Equal(0, SvnHubMcpTools.ListRepositories(Portal, Http, 0, label: "board").Total);
+        Assert.Empty(SvnHubMcpTools.ListRepositories(Portal, Http, nameContains: "other").Items);
+    }
+
+    [Fact]
+    public async Task StatTreeAndDiffRespectRevisionScopeAndPermissions()
+    {
+        var writer = new SvnRepositoryWriter();
+        await new SvnRepositoryProvisioner(writer).CreateAsync(Repo.LocalPath, false);
+        await writer.UploadAsync(Repo.LocalPath, ["private"], [new("private/secret", [1]), new("a", [1, 2]), new("ab", [3])], "first");
+        await writer.UploadAsync(Repo.LocalPath, [], [new("later", [4])], "second");
+
+        McpPathStat Stat(string path, long? revision = null) =>
+            SvnHubMcpTools.StatPath(Repo.Name, path, Repositories, Access, Svn, Http, default, revision);
+        Assert.Equal(new McpPathStat(1, true, "file", 2), Stat("/a", 1));
+        Assert.Equal(new McpPathStat(1, false, null, null), Stat("/later", 1));
+        Assert.Equal(new McpPathStat(2, true, "directory", null), Stat("/", 0));
+        Assert.Throws<UnauthorizedAccessException>(() => Stat("/private/missing"));
+        var tree = SvnHubMcpTools.ListTree(Repo.Name, Repositories, Access, Svn, Http, default, revision: 1, limit: 1, offset: 1);
+        Assert.Equal(2, tree.Total);
+        Assert.Equal("ab", Assert.Single(tree.Entries).Name);
+        Task<McpDiffResult> Diff(string path = "/", string view = "files", int limit = 25) =>
+            SvnHubMcpTools.GetDiffAsync(Repo.Name, 1, Repositories, Access, Svn, Http, default, path, view: view, limit: limit);
+        var changed = await Diff();
+        Assert.Equal(2, changed.Total);
+        Assert.Equal(["/a", "/ab"], changed.Files!.Select(c => c.Path));
+        Assert.Null(changed.Diff);
+        Assert.Equal("A", Assert.Single((await Diff("/a")).Files!).Action);
+        var count = await Diff(limit: 0);
+        Assert.Empty(count.Files!);
+        Assert.Equal(changed.Total, count.Total);
+        Assert.NotEmpty((await Diff("/a", "patch")).Diff!);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Diff("/", "patch"));
     }
 
     [Fact]

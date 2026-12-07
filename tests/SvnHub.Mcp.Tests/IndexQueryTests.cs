@@ -33,6 +33,24 @@ public sealed class IndexQueryTests : RepositoryFixture
     }
 
     [Fact]
+    public async Task CountOnlyReportsVisibleRowsOrGroupsWithoutRequestingAnotherPage()
+    {
+        await Seed();
+        foreach (var grouped in new[] { false, true })
+        {
+            var result = await Queries.QueryAsync(new() { From = "tree", GroupBy = grouped ? ["extension"] : [], Limit = 0 }, UserId);
+            Assert.Equal(grouped ? 1 : 2, result.MatchedRows);
+            Assert.Empty(result.Rows);
+            Assert.False(result.Truncated);
+            Assert.Empty(result.Warnings);
+        }
+        var schema = SvnHub.Web.Mcp.SvnHubMcpTools.GetIndexQuerySchema("changedpaths");
+        Assert.Equal("changedPaths", Assert.Single(schema.Sources).From);
+        Assert.NotEmpty(schema.Examples);
+        Assert.All(schema.Examples, example => Assert.Equal("changedPaths", example.Query.From));
+    }
+
+    [Fact]
     public async Task HiddenOnlyRepositoryHasNoLatestCommit()
     {
         var now = DateTimeOffset.UtcNow;

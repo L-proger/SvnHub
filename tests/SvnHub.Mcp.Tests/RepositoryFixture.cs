@@ -23,6 +23,7 @@ public abstract class RepositoryFixture : IDisposable
     protected readonly SvnLookClient Svn = new();
     protected readonly HttpContextAccessor Http = new();
     protected readonly PortalState State = PortalState.Empty();
+    protected readonly IPortalStore Portal;
 
     protected RepositoryFixture()
     {
@@ -33,12 +34,12 @@ public abstract class RepositoryFixture : IDisposable
         Grant("/", AccessLevel.Read);
         Grant("/private", AccessLevel.None);
         Http.HttpContext = new DefaultHttpContext { User = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, UserId.ToString())], "test")) };
-        var portal = new TestPortal(State);
+        Portal = new TestPortal(State);
         Index = new(Options);
-        var settings = new SettingsService(portal, Options, null!);
-        Queries = new(Index, portal, new(portal, Index, settings));
-        Access = new(portal);
-        Repositories = new(portal, null!, Options, null!, settings, Svn, Index);
+        var settings = new SettingsService(Portal, Options, null!);
+        Queries = new(Index, Portal, new(Portal, Index, settings));
+        Access = new(Portal);
+        Repositories = new(Portal, null!, Options, null!, settings, Svn, Index);
     }
 
     private void Grant(string path, AccessLevel level) =>
@@ -48,6 +49,8 @@ public abstract class RepositoryFixture : IDisposable
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Index.DatabasePath, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Shared, ForeignKeys = true }.ToString());
         SqliteConnection.ClearPool(connection);
+        using var issues = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(directory.FullName, "issues.db"), ForeignKeys = true }.ToString());
+        SqliteConnection.ClearPool(issues);
         if (OperatingSystem.IsWindows())
             foreach (var file in directory.EnumerateFiles("*", SearchOption.AllDirectories))
                 if (file.IsReadOnly) file.IsReadOnly = false;
