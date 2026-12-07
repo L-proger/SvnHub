@@ -49,35 +49,32 @@ public static class AltiumStrokeTextGeometry
         var height = text.Height.ToMils();
         var width = framed ? frame.WidthMils / height : 0;
         var boxHeight = framed ? frame.HeightMils / height : 0;
-        var inset = framed ? (text.StrokeWidth + text.InvertedRectTextOffset).ToMils() / height : 0;
+        var pen = text.StrokeWidth.ToMils() / height;
+        var margin = framed ? text.InvertedRectTextOffset.ToMils() / height : 0;
+        var inset = framed ? pen + margin : 0;
         var alignment = (int)text.InvertedRectJustification - 1;
         bool useFrameAlignment = framed && alignment is >= 0 and < 9;
         var horizontal = useFrameAlignment ? alignment / 3 : legacy % 3;
         var vertical = useFrameAlignment ? 2 - alignment % 3 : legacy / 3;
 
-        // An auto-sized frame encloses the cap height and the saved baseline span,
-        // with one pen width of clearance at each edge. Editable boxes can be any size.
-        double pitch = AltiumStrokeFont.MultilineSpacingFactor;
-        var baselineSpan = boxHeight - 2 * inset - 1;
-        if (framed && !text.CanEditMultilineRectSize && lines.Length > 1 && baselineSpan > 0)
-            pitch = baselineSpan / (lines.Length - 1);
-        var blockHeight = 1 + pitch * (lines.Length - 1);
-        var bottom = vertical switch
-        {
-            1 => (boxHeight - blockHeight) / 2,
-            2 => boxHeight - inset - blockHeight,
-            _ => inset,
-        };
-
-        var result = new List<Segment>();
+        // A text frame aligns a stack of measured lines. Altium uses E for empty
+        // rows and leaves 20% of its measured height between consecutive rows.
+        var reference = framed
+            ? VerticalExtents(AltiumStrokeFont.Layout("E", style, out _), pen)
+            : (Ascent: 1d, Descent: 0d);
+        var gap = framed
+            ? 0.2 * (reference.Ascent + reference.Descent)
+            : AltiumStrokeFont.MultilineSpacingFactor - 1d;
+        var rows = new (List<Segment> Segments, float Dx, double BaselineFromTop)[lines.Length];
+        double blockHeight = 0;
         for (int i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
             var segments = AltiumStrokeFont.Layout(line, style, out var advance);
-            if (segments.Count == 0) continue;
+            var extents = framed && segments.Count > 0 ? VerticalExtents(segments, pen) : reference;
             // Frame alignment uses the drawn width. The advance includes space for the next glyph.
             double left = 0, right = advance;
-            if (framed)
+            if (framed && segments.Count > 0)
             {
                 left = char.IsWhiteSpace(line[0]) ? 0 : segments.Min(s => Math.Min(s.X1, s.X2));
                 right = char.IsWhiteSpace(line[^1]) ? advance : segments.Max(s => Math.Max(s.X1, s.X2));
@@ -88,11 +85,40 @@ public static class AltiumStrokeTextGeometry
                 2 => width - inset - right,
                 _ => inset - left,
             });
-            var dy = (float)(bottom + (lines.Length - 1 - i) * pitch);
+            if (i > 0) blockHeight += gap;
+            rows[i] = (segments, dx, blockHeight + extents.Ascent);
+            blockHeight += extents.Ascent + extents.Descent;
+        }
+
+        var freeHeight = boxHeight - blockHeight - 2 * margin;
+        if (framed) freeHeight = Math.Max(0, freeHeight);
+        var top = blockHeight + margin + (vertical switch
+        {
+            1 => freeHeight / 2,
+            2 => freeHeight,
+            _ => 0,
+        });
+        var result = new List<Segment>();
+        foreach (var (segments, dx, baselineFromTop) in rows)
+        {
+            var dy = (float)(top - baselineFromTop);
             foreach (var s in segments)
                 result.Add(new Segment(s.X1 + dx, s.Y1 + dy, s.X2 + dx, s.Y2 + dy));
         }
         return result;
+    }
+
+    private static (double Ascent, double Descent) VerticalExtents(List<Segment> segments, double pen)
+    {
+        // Altium's layout bounds include a full stroke width beyond the
+        // centerlines. The radius used to draw the strokes is still half that.
+        double min = double.PositiveInfinity, max = double.NegativeInfinity;
+        foreach (var s in segments)
+        {
+            min = Math.Min(min, Math.Min(s.Y1, s.Y2));
+            max = Math.Max(max, Math.Max(s.Y1, s.Y2));
+        }
+        return (Math.Max(0, max + pen), Math.Max(0, pen - min));
     }
 
     internal static void Draw(IRenderContext context, PcbText text, CoordTransform transform, uint color)

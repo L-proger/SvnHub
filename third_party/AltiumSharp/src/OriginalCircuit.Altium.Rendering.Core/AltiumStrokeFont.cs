@@ -24,7 +24,7 @@ internal static class AltiumStrokeFont
 
     // Width used for characters absent from the per-character width table.
     private const float DefaultStrokeWidthNorm = 0.6665f;
-    // Native PCB stroke multiline text steps ~1.68x the glyph height between baselines.
+    // Nominal spacing for glyph layout without PCB frame or pen metrics.
     internal const float MultilineSpacingFactor = 1.68f;
     // Sans-serif derives its advance from width + a fixed spacing rather than the advance table.
     private const float SansSerifCharSpacing = 0.2060f;
