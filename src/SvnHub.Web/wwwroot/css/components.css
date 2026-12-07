@@ -439,6 +439,18 @@
 .pcb-ruler-target.axis-only { visibility: hidden; }
 .pcb-ruler-overlay[hidden], .pcb-ruler-panel[hidden] { display: none; }
 .is-measuring [data-altium-stage] canvas { cursor: crosshair; }
+[data-pcb-layers] { --pcb-tool-icon: url("../lib/material-symbols/layers.svg"); }
+[data-board-ruler] { --pcb-tool-icon: url("../lib/material-symbols/straighten.svg"); }
+:is([data-pcb-layers], [data-board-ruler])::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin-inline-end: .25rem;
+  vertical-align: -.25em;
+  background-color: currentColor;
+  mask: var(--pcb-tool-icon) center / contain no-repeat;
+}
 .pcb-layer-menu { width: 17rem; max-height: min(65vh, 32rem); overflow-y: auto; }
 .pcb-layer-menu label { display: flex; align-items: center; gap: .5rem; padding: .15rem .35rem; overflow-wrap: anywhere; }
 .pcb-layer-menu summary { font-weight: 600; padding: .2rem; cursor: pointer; }
