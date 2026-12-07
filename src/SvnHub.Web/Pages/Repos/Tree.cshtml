@@ -49,7 +49,7 @@
     {
         moreActions.Add(new RepositoryObjectActionModel(
             "Download ZIP",
-            Href: Url.Page("/Repos/Tree", "Zip", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
+            Href: Url.Page("/Repos/Archive", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision })));
     }
 
     if (!string.IsNullOrWhiteSpace(tortoiseCheckoutUrl))

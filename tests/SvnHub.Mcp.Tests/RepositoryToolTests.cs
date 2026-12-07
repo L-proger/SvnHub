@@ -15,12 +15,15 @@ public sealed class RepositoryToolTests : RepositoryFixture
     [InlineData("ListRepositories", "")]
     [InlineData("ListTree", "repoName")]
     [InlineData("StatPath", "repoName,path")]
+    [InlineData("ViewImage", "repoName,path")]
+    [InlineData("GetArchiveLink", "repoName")]
+    [InlineData("GetFileLink", "repoName,path")]
     [InlineData("ReadFile", "repoName,path")]
     [InlineData("GetHistory", "repoName")]
     [InlineData("GetDiffAsync", "repoName,revision")]
     public void SchemaRequiresOnlyMandatoryArguments(string method, string required)
     {
-        using var di = new ServiceCollection().AddSingleton(Portal).AddSingleton(Access).AddSingleton(Repositories).AddSingleton(Options)
+        using var di = new ServiceCollection().AddRouting().AddSingleton<SvnHub.Web.Support.DownloadTickets>().AddSingleton(Portal).AddSingleton(Access).AddSingleton(Repositories).AddSingleton(Options)
             .AddSingleton<ISvnLookClient>(Svn).AddSingleton<IHttpContextAccessor>(Http).BuildServiceProvider();
         var tool = McpServerTool.Create(typeof(SvnHubMcpTools).GetMethod(method)!, (object?)null, new() { Services = di });
         var schema = tool.ProtocolTool.InputSchema;
@@ -73,10 +76,14 @@ public sealed class RepositoryToolTests : RepositoryFixture
         await writer.UploadAsync(Repo.LocalPath, [], [new("later", [4])], "second");
 
         McpPathStat Stat(string path, long? revision = null) =>
-            SvnHubMcpTools.StatPath(Repo.Name, path, Repositories, Access, Svn, Http, default, revision);
-        Assert.Equal(new McpPathStat(1, true, "file", 2), Stat("/a", 1));
+            SvnHubMcpTools.StatPath(Repo.Name, path, Repositories, Access, Svn, Options, Http, default, revision);
+        var file = Stat("/a", 1);
+        Assert.True(file.Exists);
+        Assert.Equal((1L, "file", 2L), (file.Revision, file.Kind, file.SizeBytes));
         Assert.Equal(new McpPathStat(1, false, null, null), Stat("/later", 1));
-        Assert.Equal(new McpPathStat(2, true, "directory", null), Stat("/", 0));
+        var root = Stat("/", 0);
+        Assert.Equal((2L, true, "directory"), (root.Revision, root.Exists, root.Kind));
+        Assert.Empty(root.AvailableActions!);
         Assert.Throws<UnauthorizedAccessException>(() => Stat("/private/missing"));
         var tree = SvnHubMcpTools.ListTree(Repo.Name, Repositories, Access, Svn, Http, default, revision: 1, limit: 1, offset: 1);
         Assert.Equal(2, tree.Total);

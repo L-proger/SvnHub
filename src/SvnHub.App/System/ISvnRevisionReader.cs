@@ -16,6 +16,7 @@ public interface ISvnRevisionReader : IDisposable
     IReadOnlyList<SvnChangedPath> ChangedPaths(long? revision = null);
     IReadOnlyList<SvnTreeEntry> ListTree(string path, bool recursive, bool includeSizes);
     IReadOnlyList<SvnTreeDifference> CompareFolders(string beforePath, long beforeRevision, string afterPath, Func<string, bool> canRead);
+    Task CopyFileToAsync(string path, Stream destination);
     byte[] ReadFile(string path, int maxBytes, BinaryPrefixFilter? filter = null);
 }
 

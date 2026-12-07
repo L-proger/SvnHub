@@ -172,8 +172,7 @@ internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
         var name = scratch.Utf8(RepositoryPath(path));
         var size = checked((int)Math.Min(FileSize(name, scratch), limit));
         if (size == 0) return [];
-        svn_stream_t* stream;
-        Check(svn_fs_file_contents(&stream, Root, name, scratch.Handle));
+        var stream = OpenFileStream(name, scratch);
         try
         {
             var prefixSize = filter == null ? 0 : Math.Clamp(filter.ByteCount, 0, size);
@@ -186,19 +185,36 @@ internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
             Read(stream, bytes.AsSpan(prefixSize));
             return bytes;
         }
-        finally { Check(svn_stream_close(stream)); }
+        finally { CloseFileStream(stream); }
     }
 
-    private void Read(svn_stream_t* stream, Span<byte> destination)
+    private nint OpenFileStream(string path, SvnPool scratch) => OpenFileStream(scratch.Utf8(RepositoryPath(path)), scratch);
+
+    private nint OpenFileStream(sbyte* path, SvnPool scratch)
+    {
+        svn_stream_t* stream;
+        Check(svn_fs_file_contents(&stream, Root, path, scratch.Handle));
+        return (nint)stream;
+    }
+
+    private static void CloseFileStream(nint stream) => Check(svn_stream_close((svn_stream_t*)stream));
+
+    private int ReadChunk(nint stream, Span<byte> destination)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        nuint count = (nuint)Math.Min(destination.Length, 64 * 1024);
+        fixed (byte* buffer = destination)
+            Check(svn_stream_read_full((svn_stream_t*)stream, (sbyte*)buffer, &count));
+        return (int)count;
+    }
+
+    private void Read(nint stream, Span<byte> destination)
     {
         while (!destination.IsEmpty)
         {
-            cancellation.ThrowIfCancellationRequested();
-            nuint count = (nuint)Math.Min(destination.Length, 64 * 1024);
-            fixed (byte* buffer = destination)
-                Check(svn_stream_read_full(stream, (sbyte*)buffer, &count));
+            var count = ReadChunk(stream, destination);
             if (count == 0) throw new EndOfStreamException("Unexpected end of SVN file.");
-            destination = destination[(int)count..];
+            destination = destination[count..];
         }
     }
 

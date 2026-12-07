@@ -134,7 +134,7 @@ builder.Services
             Description = "Read-only access to repositories visible to the authenticated SvnHub user.",
         };
         o.ServerInstructions =
-            "Use these tools to inspect SVN repositories and SvnHub issues. For counts use limit=0. Fetch another page only if the user needs more items. Omit repoName to search issues across readable repositories. Use svnhub_stat_path for file metadata and svnhub_read_file for text.";
+            "Use these tools to inspect SVN repositories and SvnHub issues. For counts use limit=0. Fetch another page only if the user needs more items. Omit repoName to search issues across readable repositories. Use svnhub_stat_path for file metadata and svnhub_read_file for text. Request svnhub_get_file_link for a single file or svnhub_get_archive_link for a folder ZIP; svnhub_view_image sends an image directly to the model.";
     })
     .WithHttpTransport(o =>
     {
@@ -171,6 +171,7 @@ builder.Services.AddSingleton<AltiumBoardCache>();
 builder.Services.AddSingleton<AltiumInteractiveBomGenerator>();
 builder.Services.AddSingleton<AltiumProjectBomLoader>();
 builder.Services.AddSingleton<InteractiveBomHtmlBuilder>();
+builder.Services.AddSingleton<DownloadTickets>();
 builder.Services.AddSingleton<RepositoryFileResponseService>();
 builder.Services.AddSingleton<IRepositoryIndexStore, SqliteRepositoryIndexStore>();
 builder.Services.AddSingleton<RepositoryExternalTargetIndexService>();

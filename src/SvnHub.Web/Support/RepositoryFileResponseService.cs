@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
 using SvnHub.App.Configuration;
 using SvnHub.App.Services;
 using SvnHub.App.System;
@@ -14,17 +15,19 @@ public sealed class RepositoryFileResponseService
     private readonly AccessService _access;
     private readonly ISvnLookClient _svnlook;
     private readonly SvnHubOptions _options;
+    private readonly DownloadTickets _tickets;
 
     public RepositoryFileResponseService(
         RepositoryService repos,
         AccessService access,
         ISvnLookClient svnlook,
-        SvnHubOptions options)
+        SvnHubOptions options, DownloadTickets tickets)
     {
         _repos = repos;
         _access = access;
         _svnlook = svnlook;
         _options = options;
+        _tickets = tickets;
     }
 
     public async Task<IActionResult> ServeRawAsync(
@@ -87,6 +90,35 @@ public sealed class RepositoryFileResponseService
 
         response.Headers.ETag = HttpEntityTags.WeakRepositoryFileTag(repoName, effectiveRevision, normalizedPath);
         return new FileContentResult(content, contentType);
+    }
+
+    public async Task<IActionResult> ServeDownloadAsync(HttpResponse response, string repoName, string? path,
+        long? revision, string ticket, CancellationToken cancellationToken)
+    {
+        response.Headers.CacheControl = "private, no-store";
+        response.Headers["Referrer-Policy"] = "no-referrer";
+        if (revision is not > 0 || string.IsNullOrWhiteSpace(path) || string.IsNullOrEmpty(ticket))
+            return new StatusCodeResult(StatusCodes.Status403Forbidden);
+
+        var normalizedPath = RepositoryPath.Normalize(path);
+        var repo = _repos.FindByName(repoName);
+        if (repo is null || repo.IsArchived ||
+            _tickets.Read(ticket, repo.Id, normalizedPath, revision.Value) is not { } grant ||
+            _access.GetAccess(grant.UserId, repo.Id, normalizedPath) < AccessLevel.Read)
+            return new StatusCodeResult(StatusCodes.Status403Forbidden);
+
+        using var reader = _svnlook.OpenRevision(repo.LocalPath, revision.Value, cancellationToken);
+        if (reader.GetEntry(normalizedPath)?.SizeBytes is not long length) return new NotFoundResult();
+        var fileName = Path.GetFileName(normalizedPath);
+        response.ContentType = grant.MimeType;
+        response.ContentLength = length;
+        var disposition = new ContentDispositionHeaderValue("attachment");
+        disposition.SetHttpFileName(fileName);
+        response.GetTypedHeaders().ContentDisposition = disposition;
+        response.Headers.XContentTypeOptions = "nosniff";
+        if (!HttpMethods.IsHead(response.HttpContext.Request.Method))
+            await reader.CopyFileToAsync(normalizedPath, response.Body);
+        return new EmptyResult();
     }
 
     private static string BuildFileTooLargeMessage(long fileSize, long maxServeBytes) =>

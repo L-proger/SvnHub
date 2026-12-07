@@ -100,18 +100,28 @@ public sealed partial class SvnHubMcpTools
     }
 
     [McpServerTool(Name = "svnhub_stat_path", ReadOnly = true, Destructive = false, OpenWorld = false)]
-    [Description("Check whether a path exists in live SVN and get its kind and file size in bytes. Omit revision or pass 0 for HEAD.")]
+    [Description("Inspect an SVN path and its available actions without fetching contents. Files include size, detected format and MIME type. A folder offers get_archive_link when its entire subtree is readable. Omit revision or pass 0 for HEAD.")]
     public static McpPathStat StatPath(string repoName, string path, RepositoryService repositories, AccessService access,
-        ISvnLookClient svnlook, IHttpContextAccessor http, CancellationToken cancellationToken, long? revision = null)
+        ISvnLookClient svnlook, SvnHubOptions options, IHttpContextAccessor http, CancellationToken cancellationToken, long? revision = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (path.Split('/').Any(segment => segment is "." or "..")) throw new ArgumentException("Use an absolute repository path.");
+        var normalizedPath = NormalizeFilePath(path);
         var repo = GetRepository(repositories, repoName);
-        var normalizedPath = RepositoryPath.Normalize(path);
-        RequireRead(access.CreateEvaluationContext(GetCurrentUserId(http)), repo, normalizedPath);
+        var permissions = access.CreateEvaluationContext(GetCurrentUserId(http));
+        RequireRead(permissions, repo, normalizedPath);
         using var reader = svnlook.OpenRevision(repo.LocalPath, revision is 0 ? null : revision, cancellationToken);
         var entry = reader.GetEntry(normalizedPath);
-        return new(reader.Revision, entry != null, entry is null ? null : entry.IsDirectory ? "directory" : "file", entry?.SizeBytes);
+        if (entry is null) return new(reader.Revision, false, null, null);
+        if (entry.SizeBytes is not long size)
+            return new(reader.Revision, true, "directory", null,
+                AvailableActions: permissions.CanReadSubtree(repo.Id, normalizedPath) ? ["get_archive_link"] : []);
+        var format = RepositoryFileClassifier.Identify(normalizedPath, reader.ReadFile(normalizedPath, RepositoryFileClassifier.SniffByteCount));
+        string[] actions = ["download"];
+        if (size <= options.GetEffectiveMaxPreviewBytes())
+        {
+            if (format.IsViewableImage && size <= Array.MaxLength) actions = ["view_image", "download"];
+            else if (format.IsText) actions = ["read_file", "download"];
+        }
+        return new(reader.Revision, true, "file", size, format.Format, format.MimeType, actions);
     }
 
     [McpServerTool(
@@ -155,16 +165,18 @@ public sealed partial class SvnHubMcpTools
                 reader.Revision,
                 fileSize,
                 language,
-                $"File is larger than MaxPreviewBytes ({fileSize} > {maxPreviewBytes}).");
+                $"File is larger than MaxPreviewBytes ({fileSize} > {maxPreviewBytes}). Use svnhub_get_file_link to download.");
         }
 
         var charLimit = Math.Clamp(maxChars ?? DefaultMaxFileChars, 1, MaxFileChars);
         // UTF-8 needs at most three bytes per UTF-16 code unit, plus a possible BOM.
         var byteLimit = Math.Max(RepositoryFileClassifier.SniffByteCount, 3 * (charLimit + 1) + 3);
+        RepositoryFileFormat? detected = fileSize == 0 ? RepositoryFileClassifier.Identify(normalizedPath, []) : null;
         var bytes = reader.ReadFile(normalizedPath, byteLimit,
-            new BinaryPrefixFilter(RepositoryFileClassifier.SniffByteCount, prefix => !RepositoryFileClassifier.LooksBinary(prefix.Span)));
+            new BinaryPrefixFilter(RepositoryFileClassifier.SniffByteCount, prefix =>
+                (detected = RepositoryFileClassifier.Identify(normalizedPath, prefix.Span)).IsText));
 
-        if (bytes.Length == 0 && fileSize > 0)
+        if (detected is { IsText: false })
         {
             return McpFileReadResult.NoPreview(
                 repo.Name,
@@ -172,7 +184,9 @@ public sealed partial class SvnHubMcpTools
                 reader.Revision,
                 fileSize,
                 language,
-                "File appears to be binary.");
+                detected.IsViewableImage
+                    ? $"Image ({detected.MimeType}). Use svnhub_view_image to view or svnhub_get_file_link to download."
+                    : $"Binary file ({detected.Format}). Use svnhub_get_file_link to download.");
         }
 
         var content = RepositoryFileClassifier.DecodeText(bytes);
@@ -385,7 +399,10 @@ public sealed record McpTreeResult(
     int Total,
     IReadOnlyList<McpTreeEntry> Entries);
 
-public sealed record McpPathStat(long Revision, bool Exists, string? Kind, long? SizeBytes);
+public sealed record McpPathStat(long Revision, bool Exists, string? Kind, long? SizeBytes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Format = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MimeType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? AvailableActions = null);
 
 public sealed record McpTreeEntry(string Name, string Path, bool IsDirectory);
 

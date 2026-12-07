@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using Microsoft.AspNetCore.StaticFiles;
 
@@ -150,6 +151,33 @@ public static class RepositoryFileClassifier
         }
 
         return "application/octet-stream";
+    }
+
+    public static RepositoryFileFormat Identify(string path, ReadOnlySpan<byte> prefix)
+    {
+        if (prefix.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])) return new("png", "image/png");
+        if (prefix.StartsWith((ReadOnlySpan<byte>)[0xff, 0xd8, 0xff])) return new("jpeg", "image/jpeg");
+        if (prefix.StartsWith("GIF87a"u8) || prefix.StartsWith("GIF89a"u8)) return new("gif", "image/gif");
+        if (prefix.StartsWith("RIFF"u8) && prefix.Length >= 12 && prefix[8..12].SequenceEqual("WEBP"u8)) return new("webp", "image/webp");
+        if (prefix.Length >= 26 && prefix.StartsWith("BM"u8) && BinaryPrimitives.ReadInt32LittleEndian(prefix[14..]) is 12 or 40 or 52 or 56 or 108 or 124)
+            return new("bmp", "image/bmp");
+        if (LooksPdfContent(prefix)) return new("pdf", "application/pdf");
+        if (prefix.StartsWith("MZ"u8) && prefix.Length >= 64)
+        {
+            int offset = BinaryPrimitives.ReadInt32LittleEndian(prefix[60..]);
+            if (offset >= 64 && offset <= prefix.Length - 24 && prefix.Slice(offset, 4).SequenceEqual("PE\0\0"u8))
+            {
+                var flags = BinaryPrimitives.ReadUInt16LittleEndian(prefix[(offset + 22)..]);
+                return new((flags & 0x2000) != 0 ? "dll" : "pe", "application/vnd.microsoft.portable-executable");
+            }
+        }
+        if (prefix.StartsWith("PK\u0003\u0004"u8) || prefix.StartsWith("PK\u0005\u0006"u8))
+            return new("zip", "application/zip");
+
+        var mime = GetContentTypeOrDefault(path);
+        if (IsKnownBinarySearchPath(path) || LooksBinary(prefix))
+            return new("unknown", "application/octet-stream");
+        return new("text", NormalizeRawTextContentType(path, mime, prefix), IsText: true);
     }
 
     public static string NormalizeRawTextContentType(string fileName, string contentType, ReadOnlySpan<byte> bytes = default)
@@ -338,4 +366,9 @@ public static class RepositoryFileClassifier
         string.Equals(fileName, "NOTICE", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(fileName, "CHANGELOG", StringComparison.OrdinalIgnoreCase) ||
         GuessLanguageByFileName(fileName) is not null;
+}
+
+public sealed record RepositoryFileFormat(string Format, string MimeType, bool IsText = false)
+{
+    public bool IsViewableImage => Format is "png" or "jpeg" or "gif" or "webp" or "bmp";
 }
