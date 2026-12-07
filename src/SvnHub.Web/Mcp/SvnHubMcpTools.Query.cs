@@ -13,7 +13,9 @@ public sealed partial class SvnHubMcpTools
         ReadOnly = true,
         Destructive = false,
         OpenWorld = false)]
-    [Description("Query indexed SVN metadata across repositories. The index can lag behind HEAD. For counts set limit=0 and read matchedRows. For rows select only the fields needed. Use svnhub_index_query_schema with a source for fields and examples.")]
+    [Description("Query indexed SVN metadata across repositories. The index can lag behind HEAD. For counts set limit=0 and read matchedRows. For rows select only the fields needed. " +
+        "With groupBy, orderBy accepts group keys, count, or fields from the latest matching row such as latest.commit.date. " +
+        "Use svnhub_index_query_schema with a source for fields and examples.")]
     public static async Task<RepositoryIndexQueryResult> IndexQueryAsync(
         [Description("""Example: {"from":"commits","where":[{"field":"author","op":"in","values":["alice","bob"]}],"limit":0}. Sources: repositories, commits, changedPaths, tree, properties, externals.""")]
         RepositoryIndexQueryRequest query,
