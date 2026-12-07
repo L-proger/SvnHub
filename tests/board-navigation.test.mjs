@@ -112,6 +112,48 @@ test('both display modes pick the physical hull, open slots, nested islands and 
     }
 });
 
+test('lifting each mask exposes the corresponding end of a fully tented via', () => {
+    const data = { ...board, profile: [[[-2,-2], [2,-2], [2,2], [-2,2]]],
+        holes: [{ position: [0,0], diameter: 0.5, kind: 3, rotation: 0, plated: true, topCap: true, bottomCap: true }],
+        coreColor: 0, platingColor: 0 };
+    const surfaces = [0,1].map(() => ({ material: new THREE.MeshBasicMaterial() }));
+    const hull = boardBody(data)(surfaces, undefined, undefined, true);
+    hull.updateMatrixWorld(true);
+    const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 3), new THREE.Vector3(0, 0, -1));
+    const hit = () => ray.intersectObject(hull, true).find(h => h.object.visible);
+    assert.equal(hit().object.userData.pcbLayer, 37);
+    hit().object.visible = false;
+    assert.equal(hit().object.userData.pcbLayer, 38);
+    hit().object.visible = false;
+    assert.equal(hit(), undefined);
+});
+
+test('board wall normals follow only declared arcs, including the closing seam of a cutout', () => {
+    const u = Math.SQRT1_2;
+    const outer = [[0, 0], [0, 4], [4*u, 4*u], [4, 0]]; // reversed for the wall mesh
+    const hole = [[1.25, 1], [1, 1.25], [0.75, 1], [1, 0.75]];
+    const data = { ...board, top: { maskMm: 0.015, copperMm: 0.035 }, bottom: { maskMm: 0.015, copperMm: 0.035 },
+        holes: [], profile: [outer, hole], profileCurves: [
+            { ring: 0, start: 1, normals: [0, 1, u, u, 1, 0] },
+            { ring: 1, start: 0, normals: [1, 0, 0, 1, -1, 0, 0, -1, 1, 0] }
+        ], coreColor: 0, platingColor: 0 };
+    const build = boardBody(data);
+    for (const body of [build([0, 1].map(() => ({material: new THREE.MeshBasicMaterial()}))), build(null, [[], []])]) {
+        const { position, normal } = body.children[0].geometry.attributes;
+        const normalsAt = (x, y) => {
+            const set = new Set();
+            for (let i = 0; i < position.count; i++)
+                if (Math.hypot(position.getX(i) - x, position.getY(i) - y) < 1e-5)
+                    set.add([normal.getX(i), normal.getY(i), normal.getZ(i)].map(v => +v.toFixed(4)).join(','));
+            return [...set].sort();
+        };
+        assert.deepEqual(normalsAt(4*u, 4*u), ['0.7071,0.7071,0']);
+        assert.deepEqual(normalsAt(0, 4), ['-1,0,0', '0,1,0']);
+        assert.deepEqual(normalsAt(1.25, 1), ['-1,0,0']);
+        assert.deepEqual(normalsAt(0, 0), ['-1,0,0', '0,-1,0']);
+    }
+});
+
 test('zoom at an off-centre open drill reaches the same depth with different orbit targets', () => {
     const canvas = new EventTarget();
     canvas.style = {};

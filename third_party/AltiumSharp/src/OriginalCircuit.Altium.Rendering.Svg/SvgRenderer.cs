@@ -177,6 +177,28 @@ public sealed class SvgRenderer : IRenderer
         await RenderRealisticAsync(document, stream, options, style, cancellationToken);
     }
 
+    /// <summary>Renders one transparent layer in a shared board coordinate system.</summary>
+    public string RenderInspectionLayer(PcbDocument board, int layer, CoordRect bounds, CancellationToken ct)
+    {
+        var scale = 2048 / (double)Math.Max(1, Math.Max(bounds.Width.ToRaw(), bounds.Height.ToRaw()));
+        var transform = new CoordTransform { Scale = scale, CenterX = bounds.Center.X.ToRaw(), CenterY = bounds.Center.Y.ToRaw(),
+            ScreenWidth = bounds.Width.ToRaw() * scale, ScreenHeight = bounds.Height.ToRaw() * scale };
+        var ctx = new SvgRenderContext(transform.ScreenWidth, transform.ScreenHeight);
+        var pixelsPerMil = transform.ScaleValue(Coord.FromMils(1));
+        var renderer = new PcbRealisticRenderer(transform, PcbRealisticStyle.GreenEnig)
+        {
+            PaintTrueType = PcbTextLayout is null ? null : (text, color) =>
+            {
+                foreach (var glyph in PcbTextLayout!(text, text.Text))
+                    ctx.FillReusablePath(glyph.PathData, glyph.X * pixelsPerMil, glyph.Y * pixelsPerMil, glyph.Scale * pixelsPerMil, color);
+            }
+        };
+        ct.ThrowIfCancellationRequested();
+        renderer.RenderInspectionLayer(board, ctx, layer, 0xffffffff);
+        ctx.ColorizeCoverage(LayerColors.GetColor(layer));
+        return ctx.ToSvgString();
+    }
+
     private static PcbComponentRenderer CreatePcbRenderer(CoordTransform transform, PcbRenderSettings? settings)
     {
         var renderer = new PcbComponentRenderer(transform);

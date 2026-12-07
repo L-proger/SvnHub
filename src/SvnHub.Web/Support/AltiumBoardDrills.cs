@@ -25,10 +25,12 @@ internal sealed class AltiumBoardDrills
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? FloorZ,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CeilingZ);
 
+    public object Openings() => new { Through = _through.ToString(), Top = _top.ToString(), Bottom = _bottom.ToString() };
+
     public PcbDrillArtwork Artwork(PcbViewSide side) =>
         new(_origin, _through.ToString(), (side == PcbViewSide.Top ? _top : _bottom).ToString());
 
-    public AltiumBoardDrills(PcbDocument board, bool mesh, CancellationToken cancellationToken)
+    public AltiumBoardDrills(PcbDocument board, bool mesh, CancellationToken cancellationToken, int hiddenMasks = 0)
     {
         _origin = board.GetBoardBounds().Center;
         var colors = new AltiumBoardColors(board);
@@ -41,10 +43,8 @@ internal sealed class AltiumBoardDrills
             var renderer = new PcbRealisticRenderer(transform, colors.ForSide(side));
             return new Mask(renderer.GetMaskOpenings(board));
         }
-        var topMask = Side(PcbViewSide.Top);
-        var bottomMask = Side(PcbViewSide.Bottom);
-        var translucentTop = mesh && colors.SolderMaskOpacity(PcbViewSide.Top) < 1;
-        var translucentBottom = mesh && colors.SolderMaskOpacity(PcbViewSide.Bottom) < 1;
+        var topMask = (hiddenMasks & 1) == 0 ? Side(PcbViewSide.Top) : null;
+        var bottomMask = (hiddenMasks & 2) == 0 ? Side(PcbViewSide.Bottom) : null;
         var stack = mesh ? board.GetStackup() : null;
         var drills = board.Pads.OfType<PcbPad>().Where(p => p.HoleSize > Coord.Zero)
             .Select(p => (Drill: new Drill(p.Location, p.HoleSize, p.HoleType, Coord.FromRaw(p.HoleSlotLength),
@@ -60,10 +60,10 @@ internal sealed class AltiumBoardDrills
             double x = drill.Center.X.ToMm() - _origin.X.ToMm(), y = drill.Center.Y.ToMm() - _origin.Y.ToMm();
             using var bore = drill.Path(x, -y);
             float left = (float)(drill.Left - _origin.X.ToMm());
-            using var top = drill.Top ? topMask.Expose(bore, left) : new SKPath();
-            using var bottom = drill.Bottom ? bottomMask.Expose(bore, left) : new SKPath();
-            var visibleThroughMask = drill.Top && translucentTop || drill.Bottom && translucentBottom;
-            if (top.IsEmpty && bottom.IsEmpty && !visibleThroughMask) continue;
+            using var top = drill.Top ? (topMask?.Expose(bore, left) ?? new SKPath(bore)) : new SKPath();
+            using var bottom = drill.Bottom ? (bottomMask?.Expose(bore, left) ?? new SKPath(bore)) : new SKPath();
+            // A closed bore is still physical geometry when either resist layer is hidden.
+            if (top.IsEmpty && bottom.IsEmpty && !mesh) continue;
             bool blind = !drill.Top || !drill.Bottom;
             var landing = blind ? stack?.ForLayer(drill.Top ? drill.EndLayer : drill.StartLayer) : null;
             double? stop = landing is { IsCopper: true, ThicknessMm: > 0 }

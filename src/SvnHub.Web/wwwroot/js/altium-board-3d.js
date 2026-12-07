@@ -1,9 +1,11 @@
+import { forEachProfileCurveEdge } from './altium-board-profile.js';
 import * as THREE from '../lib/three/three.module.min.js';
 import { BoardControls, fitBoardClipPlanes } from './altium-board-controls.js';
 import { studioEnvironment, studioLights, fitStudioShadows, applyStudioShadows, applyBoardOcclusion } from './altium-board-lighting.js';
 import { boardSurface, exposedCopper } from './altium-board-surface.js';
 import { importStepModels } from './altium-step-pool.js';
 import { sceneStats } from './altium-scene-stats.js';
+import { surfaceLayerCss } from './altium-board-layers.js';
 import { applySelectionDimming } from './altium-board-selection.js';
 
 const radians = THREE.MathUtils.degToRad;
@@ -56,19 +58,27 @@ function maskCaps(ring, cap) {
 
 // Wind the outline with solid material on its left, and hole contours the other way.
 // Each wall is built from its own contour and carries that feature's material.
-function appendWalls(batch, points, low, high, interior, vertexNormals) {
+function appendWalls(batch, points, low, high, interior, vertexNormals, curveEdges) {
     const ring = points.slice();
     if (ring.length > 1 && ring[0].equals(ring.at(-1))) ring.pop();
     if (ring.length < 3) return;
-    if (THREE.ShapeUtils.isClockWise(ring) !== interior) {
+    const reversed = THREE.ShapeUtils.isClockWise(ring) !== interior;
+    if (reversed) {
         ring.reverse();
         vertexNormals = vertexNormals?.slice().reverse();
     }
     for (let i = 0; i < ring.length; i++) {
         const j = (i + 1) % ring.length, a = ring[i], b = ring[j];
         if (a.equals(b)) continue;
-        const na = vertexNormals?.[i] ?? new THREE.Vector2(b.y - a.y, a.x - b.x).normalize();
-        const nb = vertexNormals?.[j] ?? na;
+        let na = vertexNormals?.[i] ?? new THREE.Vector2(b.y - a.y, a.x - b.x).normalize();
+        let nb = vertexNormals?.[j] ?? na;
+        const edge = curveEdges?.get(reversed ? b : a);
+        if (edge) {
+            const first = edge[reversed ? 1 : 0], last = edge[reversed ? 0 : 1];
+            const sign = na.dot(first) >= 0 ? 1 : -1;
+            na = first.clone().multiplyScalar(sign);
+            nb = last.clone().multiplyScalar(sign);
+        }
         batch.positions.push(a.x, a.y, low, b.x, b.y, low, b.x, b.y, high,
                              a.x, a.y, low, b.x, b.y, high, a.x, a.y, high);
         batch.normals.push(na.x, na.y, 0, nb.x, nb.y, 0, nb.x, nb.y, 0,
@@ -99,9 +109,8 @@ function containsPoint(ring, x, y) {
 
 // The boundary is the result of a polygon difference. Pair its shells and holes
 // by containment, so a route can notch the perimeter, split the PCB or leave an island.
-function boardIslands(profile) {
-    const rings = profile.filter(ring => ring.length >= 3).map(ring => {
-        const points = vectors(ring);
+function boardIslands(contours) {
+    const rings = contours.filter(points => points.length >= 3).map(points => {
         return { points, area: Math.abs(THREE.ShapeUtils.area(points)), depth: 0 };
     }).sort((a, b) => b.area - a.area);
     const islands = [];
@@ -126,7 +135,11 @@ export function boardBody(data) {
     const { width, height } = data;
     const rectangle = [[-width/2,-height/2], [width/2,-height/2], [width/2,height/2], [-width/2,height/2]];
     const profile = data.profile ?? [data.outline.length >= 3 ? data.outline : rectangle, ...data.cutouts];
-    const islands = boardIslands(profile);
+    const contours = profile.map(vectors);
+    const curveEdges = new Map();
+    forEachProfileCurveEdge(contours, data.profileCurves, (a, b, start, end) =>
+        curveEdges.set(a, [new THREE.Vector2(...start), new THREE.Vector2(...end)]));
+    const islands = boardIslands(contours);
     const drills = new Map();
     function contour(hole) {
         if (drills.has(hole)) return drills.get(hole);
@@ -142,10 +155,10 @@ export function boardBody(data) {
         drills.set(hole, result);
         return result;
     }
-    return (surfaces, bores, board) => boardMesh(data, islands, contour, surfaces, bores, board);
+    return (surfaces, bores, board, revealDrills) => boardMesh(data, islands, curveEdges, contour, surfaces, bores, board, revealDrills);
 }
 
-function boardMesh(data, islands, contour, surfaces, bores, board = new THREE.Group()) {
+function boardMesh(data, islands, curveEdges, contour, surfaces, bores, board = new THREE.Group(), revealDrills = false) {
     const { width, height, thickness } = data;
     const facesFor = () => islands.map(island => {
         const shape = new THREE.Shape(island.outline);
@@ -157,14 +170,14 @@ function boardMesh(data, islands, contour, surfaces, bores, board = new THREE.Gr
     const low = surfaces ? 0 : data.bottom.maskMm + data.bottom.copperMm;
     const high = surfaces ? thickness : thickness - data.top.maskMm - data.top.copperMm;
     for (const island of islands) {
-        appendWalls(core, island.outline, low, high, false);
-        for (const ring of island.holes) appendWalls(core, ring, low, high, true);
+        appendWalls(core, island.outline, low, high, false, null, curveEdges);
+        for (const ring of island.holes) appendWalls(core, ring, low, high, true, null, curveEdges);
     }
     const caps = [[], []];
     let hasBlind = false;
     // A sealed bore can be seen through the mesh's translucent mask. The
     // composited texture already contains the appearance of both closed ends.
-    const holes = surfaces ? data.holes.filter(hole =>
+    const holes = surfaces && !revealDrills ? data.holes.filter(hole =>
         (hole.ceilingZ == null && hole.topCap !== true) || (hole.floorZ == null && hole.bottomCap !== true)) : data.holes;
     for (const hole of holes) {
         const drill = contour(hole);
@@ -222,7 +235,9 @@ function boardMesh(data, islands, contour, surfaces, bores, board = new THREE.Gr
         board.add(new THREE.Mesh(boardFace(faces[side], width, height, z, side === 1), material));
         if (membranes.length) {
             material.side = THREE.DoubleSide;
-            board.add(new THREE.Mesh(boardFace(new THREE.ShapeGeometry(membranes), width, height, z, side === 1), material));
+            const cap = new THREE.Mesh(boardFace(new THREE.ShapeGeometry(membranes), width, height, z, side === 1), material);
+            cap.userData.pcbLayer = side ? 38 : 37;
+            board.add(cap);
         }
     }
     return board;
@@ -284,15 +299,23 @@ export async function createBoardView(stage, url, status, onInteractive) {
     renderer.shadowMap.autoUpdate = false;
     stage.prepend(renderer.domElement);
     const scene = new THREE.Scene();
+    const wireframeToggle = stage.querySelector('[data-board-wireframe]');
+    const wireMaterial = new THREE.MeshBasicMaterial({ color: 0xb4dbed, wireframe: true, toneMapped: false });
+    const wireBackground = new THREE.Color(0x18222b);
     const assembly = new THREE.Group();
     scene.add(assembly);
     const components = new THREE.Group();
     assembly.add(components);
     const highlights = new THREE.Group();
     scene.add(highlights);
+    const inspection = new THREE.Group();
+    scene.add(inspection);
+    let layerState = { hidden: new Set(), overlays: [] };
+    const inspectionMeshes = new Map();
     const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
     camera.up.set(0, 1, 0);
-    let buildBody = boardBody(data);
+    const buildBody = boardBody(data);
+    let allTexturedDrills = false;
     const texturedBoard = new THREE.Group();
     const controls = new BoardControls(camera, renderer.domElement, texturedBoard, components, data);
     const bounds = new THREE.Box3();
@@ -302,16 +325,20 @@ export async function createBoardView(stage, url, status, onInteractive) {
     function render() {
         if (!stage.clientWidth || !stage.clientHeight) return;
         fitBoardClipPlanes(camera, components.visible ? bounds : boardBounds, components.visible ? partBounds : null);
-        if (shadowsDirty) renderer.shadowMap.needsUpdate = true;
-        if (geometryActive && coating) coating.render(scene, camera);
-        else renderer.render(scene, camera);
-        shadowsDirty = false;
+        if (scene.overrideMaterial === wireMaterial) {
+            renderer.render(scene, camera);
+        } else {
+            if (shadowsDirty) renderer.shadowMap.needsUpdate = true;
+            if (geometryActive && coating) coating.render(scene, camera);
+            else renderer.render(scene, camera);
+            shadowsDirty = false;
+        }
         stats?.frame();
     }
     let surfaces, geometryBoard, coating, geometryActive = false;
     let detailTimer;
     function scheduleDetail() {
-        if (geometryActive || detailTimer || !surfaces || !stage.clientWidth || !stage.clientHeight) return;
+        if (scene.overrideMaterial || geometryActive || detailTimer || !surfaces || !stage.clientWidth || !stage.clientHeight) return;
         detailTimer = setTimeout(() => {
             detailTimer = null;
             const bottom = camera.position.z < 0;
@@ -320,11 +347,13 @@ export async function createBoardView(stage, url, status, onInteractive) {
             surfaces[bottom ? 1 : 0].detailForCamera(camera, z, controls.inspectionPoint);
         }, 100);
     }
-    function onModeChange() {
-        if (!stage.hidden) return;
+    function pauseDetail() {
         clearTimeout(detailTimer);
         detailTimer = null;
         surfaces?.forEach(surface => surface.pauseDetail());
+    }
+    function onModeChange() {
+        if (stage.hidden) pauseDetail();
     }
     stage.addEventListener('board-mode-change', onModeChange);
     function updateView() {
@@ -346,13 +375,24 @@ export async function createBoardView(stage, url, status, onInteractive) {
     const lighting = studioEnvironment(renderer);
     scene.environment = lighting.texture;
     scene.environmentIntensity = 1.1;
-    scene.background = lighting.texture;
+    function applyWireframe() {
+        const enabled = wireframeToggle?.checked;
+        scene.overrideMaterial = enabled ? wireMaterial : null;
+        scene.background = enabled ? wireBackground : lighting.texture;
+        if (enabled) pauseDetail();
+    }
+    function onWireframeChange() {
+        applyWireframe();
+        updateView();
+    }
+    applyWireframe();
+    wireframeToggle?.addEventListener('change', onWireframeChange);
     scene.backgroundBlurriness = 0.46;
     scene.backgroundIntensity = 0.62;
     const lights = studioLights(scene);
     const footprints = { value: [] };
     const selectionActive = { value: false };
-    const shadowMaterials = new Set();
+    const shadowMaterials = new WeakSet();
     let hasShadowCasters = false;
     function addObject(parent, object) {
         object.traverse(mesh => {
@@ -412,9 +452,78 @@ export async function createBoardView(stage, url, status, onInteractive) {
     const stats = statsPanel && sceneStats(statsPanel, scene, () => [
         lighting.texture, ...lights.flatMap(light => [light.shadow.map?.texture, light.shadow.map?.depthTexture]),
         ...(surfaces ?? []).flatMap(surface => surface.textures()), ...(occlusion?.textures ?? []),
-        ...(geometryActive && coating ? coating.textures : [])
+        ...(geometryActive && coating ? coating.textures : []), ...inspection.children.map(m => m.material.map)
     ]);
     let occlusionProgress = 0;
+    function applySurfaceLayers() {
+        if (!allTexturedDrills && (layerState.hidden.has(37) || layerState.hidden.has(38))) {
+            // The fast initial hull skips completely tented vias. Expand it once, on inspection.
+            for (const mesh of [...texturedBoard.children]) {
+                mesh.geometry.dispose();
+                if (!surfaces.some(s => s.material === mesh.material)) mesh.material.dispose();
+                texturedBoard.remove(mesh);
+            }
+            buildBody(surfaces, undefined, texturedBoard, true);
+            addObject(assembly, texturedBoard);
+            if (occlusion) texturedBoard.traverse(m => {
+                if (m.material && !surfaces.some(s => s.material === m.material)) occlusion.apply(m.material);
+            });
+            allTexturedDrills = true;
+        }
+        for (const mesh of texturedBoard.children) {
+            if (mesh.userData.pcbLayer) mesh.visible = !layerState.hidden.has(mesh.userData.pcbLayer);
+        }
+        if (geometryActive) {
+            geometryBoard.traverse(mesh => {
+                if (mesh.userData.pcbLayer != null) mesh.visible = !layerState.hidden.has(mesh.userData.pcbLayer);
+            });
+            coating?.setLayers(layerState.hidden);
+        } else {
+            surfaces.forEach((surface, i) => surface.setLayerStyle(surfaceLayerCss(layerState.hidden, i === 1))
+                .then(changed => { if (changed) scheduleDetail(); })
+                .catch(error => status('Could not update board layers. ' + error.message)));
+        }
+    }
+    function setLayers(state) {
+        layerState = state;
+        applySurfaceLayers();
+        const visible = new Set(state.overlays.map(layer => layer.id));
+        for (const [id, mesh] of inspectionMeshes) {
+            if (visible.has(id)) continue;
+            inspection.remove(mesh);
+            mesh.material.map.dispose();
+            mesh.material.dispose();
+            mesh.geometry.dispose();
+            inspectionMeshes.delete(id);
+        }
+        for (const [order, layer] of state.overlays.entries()) {
+            const current = inspectionMeshes.get(layer.id);
+            if (current) { current.renderOrder = 10 + order; continue; }
+            // Technical artwork is an inspection overlay, visible through the stack.
+            // Keep its physical Z where the document supplies one.
+            const texture = new THREE.TextureLoader().load(layer.url, render, undefined, () => {
+                const failed = inspectionMeshes.get(layer.id);
+                if (failed?.material.map !== texture) return;
+                status('Could not display ' + layer.name + '.');
+                inspection.remove(failed);
+                failed.geometry.dispose(); failed.material.dispose(); texture.dispose();
+                inspectionMeshes.delete(layer.id);
+            });
+            texture.colorSpace = THREE.SRGBColorSpace;
+            texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide,
+                depthWrite: false, depthTest: false, toneMapped: false, opacity: layer.group === 'Dielectrics' ? 0.45 : 1 });
+            material.forceSinglePass = true;
+            material.allowOverride = false;
+            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(layer.width, layer.height), material);
+            mesh.position.set(layer.x, layer.y, layer.z ?? data.thickness);
+            mesh.userData.pcbLayer = layer.id;
+            mesh.renderOrder = 10 + order;
+            inspection.add(mesh);
+            inspectionMeshes.set(layer.id, mesh);
+        }
+        render();
+    }
     function setComponentsVisible(visible) {
         if (components.visible === visible) return;
         components.visible = visible;
@@ -445,11 +554,11 @@ export async function createBoardView(stage, url, status, onInteractive) {
             addObject(assembly, walls);
             if (occlusion) walls.traverse(m => { if (m.material) occlusion.apply(m.material); });
             geometryBoard = walls;
-            buildBody = null; // Both representations now own their GPU buffers.
         }
         geometryActive = visible;
         texturedBoard.visible = !visible;
         if (geometryBoard) geometryBoard.visible = visible;
+        applySurfaceLayers();
         if (!visible) coating?.releaseBuffers();
         clearTimeout(detailTimer);
         detailTimer = null;
@@ -479,7 +588,7 @@ export async function createBoardView(stage, url, status, onInteractive) {
         updateShadows();
         resize.observe(stage);
         reset(stage.dataset.side);
-        onInteractive?.({ reset, setComponentsVisible, setGeometryVisible });
+        onInteractive?.({ reset, setComponentsVisible, setGeometryVisible, setLayers });
         const { attachBoardProbe } = await import('./altium-board-probe.js');
         detachProbe = attachBoardProbe(stage, camera, highlights, components, data, surfaces, render, selectionPhase, controls.pick, selectionActive);
         const materials = new Map();
@@ -524,7 +633,12 @@ export async function createBoardView(stage, url, status, onInteractive) {
         return { reset, notice: notes.join(' ') };
     } catch (error) {
         stage.removeEventListener('board-mode-change', onModeChange);
+        wireframeToggle?.removeEventListener('change', onWireframeChange);
+        wireMaterial.dispose();
         detachProbe?.();
+        for (const mesh of inspection.children) {
+            mesh.material.map.dispose(); mesh.material.dispose(); mesh.geometry.dispose();
+        }
         coating?.dispose();
         clearTimeout(detailTimer);
         surfaces?.forEach(surface => surface.dispose());

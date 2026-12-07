@@ -84,9 +84,9 @@ export class BoardControls extends OrbitControls {
         };
         // Both surface modes share this physical hull. Copper relief has no selection IDs.
         const withComponents = [boardBody, components];
-        const firstHit = () => components.visible
-            ? ray.intersectObjects(withComponents, true)[0]
-            : ray.intersectObject(boardBody, true)[0];
+        const firstHit = () => (components.visible
+            ? ray.intersectObjects(withComponents, true)
+            : ray.intersectObject(boardBody, true)).find(hit => hit.object.visible);
         this.pick = event => {
             setRay(event.clientX, event.clientY);
             return firstHit();

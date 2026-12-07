@@ -22,6 +22,10 @@ public sealed class PcbComponentBody : IPcbComponentBody
     /// </summary>
     public int Layer { get; set; } = 57;
 
+    /// <summary>Layer specified by the extended mechanical token when present.</summary>
+    public int ArtworkLayer => PcbStackup.ArtworkLayer(Layer, LayerName);
+
+
     /// <summary>Net index into the board's net list (0xFFFF = no net).</summary>
     public ushort NetIndex { get; set; } = 0xFFFF;
 

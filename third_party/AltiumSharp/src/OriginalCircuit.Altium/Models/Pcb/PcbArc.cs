@@ -29,6 +29,11 @@ public sealed class PcbArc : IPcbArc
     /// </summary>
     public int Layer { get; set; } = 1;
 
+    /// <summary>Layer used for display when the legacy byte cannot represent an extended layer.</summary>
+    public int ArtworkLayer => ExtendedLayerId ?? Layer;
+    internal int? ExtendedLayerId { get; set; }
+
+
     /// <summary>
     /// Net name this arc belongs to.
     /// </summary>

@@ -18,6 +18,11 @@ public sealed class PcbFill : IPcbFill
     /// </summary>
     public int Layer { get; set; }
 
+    /// <summary>Layer used for display when the legacy byte cannot represent an extended layer.</summary>
+    public int ArtworkLayer => ExtendedLayerId ?? Layer;
+    internal int? ExtendedLayerId { get; set; }
+
+
     /// <summary>
     /// Rotation angle in degrees.
     /// </summary>

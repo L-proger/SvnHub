@@ -638,7 +638,7 @@ public sealed class FileModel : PageModel
         string? mode,
         CancellationToken cancellationToken,
         string? projectPath = null,
-        string? indices = null)
+        string? indices = null, int? layer = null, int? hiddenMasks = null)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -687,6 +687,25 @@ public sealed class FileModel : PageModel
                 ? await _altiumBoards.GetAsync(repo, Path, effectiveRev, cancellationToken)
                 : null;
             Task<byte[]> ReadFile() => _svnlook.CatBytesAsync(repo.LocalPath, Path, effectiveRev, cancellationToken);
+            if (mode == "layers")
+            {
+                if (board is null) return BadRequest("Layers require a PCB document.");
+                var catalog = AltiumBoardLayers.For(board);
+                Response.Headers["X-Content-Type-Options"] = "nosniff";
+                if (hiddenMasks is not null)
+                {
+                    if (hiddenMasks is < 1 or > 3 || layer is not null) return BadRequest();
+                    var drills = new AltiumBoardDrills(board, false, cancellationToken, hiddenMasks.Value);
+                    return new JsonResult(drills.Openings());
+                }
+                if (layer is null)
+                {
+                    var bounds = board.GetBoardBounds();
+                    return new JsonResult(new { revision = effectiveRev, width = bounds.Width.ToMm(), height = bounds.Height.ToMm(), catalog.Layers });
+                }
+                var entry = catalog.Layers.FirstOrDefault(l => l.Id == layer && l.Available && l.Group != "Surface");
+                return entry is null ? NotFound() : Content(catalog.Render(board, entry, cancellationToken), "image/svg+xml; charset=utf-8");
+            }
             if (mode == "connections")
             {
                 object index;

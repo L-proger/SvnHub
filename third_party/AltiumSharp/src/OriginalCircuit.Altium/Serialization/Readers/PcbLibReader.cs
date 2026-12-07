@@ -987,6 +987,7 @@ public sealed class PcbLibReader
             .Layer(layer)
             .Build();
 
+        arc.ExtendedLayerId = PcbStackup.ExtendedLayer(I32(52));
         arc.NetIndex = U16(3);                                  // 3-4 net index
         arc.PolygonIndex = U16(5);
         var arcComp = U16(7);                                   // 7-8 component index
@@ -1128,6 +1129,7 @@ public sealed class PcbLibReader
             byte TB(int sr5) => sr5 - PadExtendedStart < rawExtendedTail.Length ? rawExtendedTail[sr5 - PadExtendedStart] : (byte)0;
             int TI32(int sr5) => sr5 - PadExtendedStart + 4 <= rawExtendedTail.Length
                 ? BitConverter.ToInt32(rawExtendedTail, sr5 - PadExtendedStart) : 0;
+            pad.ExtendedLayerId = PcbStackup.ExtendedLayer(TI32(114));
             Guid TG(int sr5) => (sr5 - PadExtendedStart + 16 <= rawExtendedTail.Length)
                 ? new Guid(rawExtendedTail.AsSpan(sr5 - PadExtendedStart, 16)) : Guid.Empty;
             pad.IdentityGuid = TG(126);                                  // GUID-A (per-pad)
@@ -1395,6 +1397,7 @@ public sealed class PcbLibReader
             .Layer(layer)
             .Build();
 
+        track.ExtendedLayerId = PcbStackup.ExtendedLayer(I32(41));
         track.NetIndex = U16(3);                                  // 3-4 net index
         track.PolygonIndex = U16(5);
         var trackComp = U16(7);                                   // 7-8 component index
@@ -1563,6 +1566,7 @@ public sealed class PcbLibReader
         // Capture the 64-byte font-name fields only when their trailing padding differs from a clean
         // (name + zero-fill) emit, so the handful of texts with dirty padding round-trip exactly while
         // everything else stays fully modeled.
+        result.ExtendedLayerId = PcbStackup.ExtendedLayer(I32(226));
         result.FontFieldRaw = DirtyFontField(sr1, 46, fontName);
         result.BarCodeFontFieldRaw = DirtyFontField(sr1, 161, bcFontName);
         result.RawFlags = flags;
@@ -1605,6 +1609,7 @@ public sealed class PcbLibReader
             .OnLayer(layer)
             .Build();
 
+        fill.ExtendedLayerId = PcbStackup.ExtendedLayer(I32(42));
         fill.NetIndex = U16(3);                                  // 3-4 net index
         var fillComp = U16(7);                                   // 7-8 component index
         fill.ComponentIndex = fillComp == 0xFFFF ? -1 : fillComp;

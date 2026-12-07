@@ -1,11 +1,11 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { exposedCopper, solderMaskRoughness } from './altium-board-surface.js';
-import { applyMaskRelief, maskShoulderWidthMm, maskEdgeWeight } from './altium-mask-relief.js';
+import { applySurfaceRelief, maskShoulderWidthMm, maskEdgeWeight } from './altium-mask-relief.js';
 
 const finishes = {
     copper: exposedCopper,
     core: { roughness: 0.75 },
-    silk: { roughness: 0.3 },
+    silk: { roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 },
     mask: { roughness: solderMaskRoughness }
 };
 
@@ -44,6 +44,9 @@ function layers(side, width, height, bottom, profile) {
                 return;
             }
             const match = /var\(--([\w-]+),\s*(#[\da-f]+)/i.exec(color);
+            // The SVG paints via bores over copper for the flat artwork. In the
+            // mesh the shared barrel contour already cuts every physical layer.
+            if (material === 'copper' && match?.[1] === 'drill') return;
             if (match) palette[match[1]] ??= { color: match[2], opacity: Number(attr('opacity') ?? 1) };
             let path;
             const num = (name) => Number(attr(name));
@@ -122,6 +125,7 @@ export async function buildMeshSurface(data, bores, surfaces, coating) {
         for (const [i, side] of [data.top, data.bottom].entries()) {
             const bottom = i === 1;
             const layer = layers(side, data.width, data.height, bottom, data.profile);
+            layer.profileCurves = data.profileCurves;
             const meshes = await new Promise((resolve, reject) => {
                 worker.onerror = (e) => reject(new Error(e.message));
                 worker.onmessage = ({ data }) =>
@@ -153,8 +157,10 @@ export async function buildMeshSurface(data, bores, surfaces, coating) {
                     side: THREE.DoubleSide
                 });
                 surfaces[i].applySelection(material);
-                if (name === 'mask') applyMaskRelief(material, shoulderProfile);
+                if (name === 'mask') applySurfaceRelief(material, shoulderProfile);
+                if (name === 'copper') applySurfaceRelief(material);
                 const mesh = new THREE.Mesh(geometry, material);
+                mesh.userData.pcbLayer = { copper: bottom ? 32 : 1, silk: bottom ? 34 : 33, mask: bottom ? 38 : 37 }[name];
                 // Heights in this mesh start at the laminate. Both outer layers
                 // are already included in the nominal full stack thickness.
                 mesh.position.z = bottom

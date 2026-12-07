@@ -134,8 +134,12 @@ function createFinishBaker(renderer, side, sideSign) {
                 if (layers.g > 0.0) copperSlope = mix(copperSlope, coveredCopperSlope(), layers.g);
                 vec2 maskEdgeSlope = thickness.y * vec2(dx.g, dy.g) / texelMm;
                 vec2 boardAxes = vec2(sideSign, 1.0);
-                vec2 microSlope = ${side.maskOpacity === 0 ? 'vec2(0.0)' : 'maskSlope((tileOriginMm + p * sizeMm) * boardAxes) * boardAxes'};
-                vec3 n = normalize(vec3(-(copperSlope + maskEdgeSlope + microSlope * layers.g * (1.0 - layers.b)), 1.0));
+                vec2 boardMm = (tileOriginMm + p * sizeMm) * boardAxes;
+                float maskCoverage = ${side.maskOpacity === 0 ? '0.0' : 'layers.g'};
+                // Bake the visible interface once, including antialiased mask openings.
+                float weaveStrength = mix(copperWeaveStrength * layers.r, 1.0, maskCoverage);
+                vec2 relief = weaveSlope(boardMm) * weaveStrength + lacquerGrainSlope(boardMm) * maskCoverage;
+                vec3 n = normalize(vec3(-(copperSlope + maskEdgeSlope + relief * boardAxes * (1.0 - layers.b)), 1.0));
                 float exposed = layers.r * (1.0 - layers.g) * (1.0 - layers.b);
                 float rough = mix(mix(0.72, ${solderMaskRoughness}, layers.g), ${exposedCopper.roughness}, exposed);
                 // Unbiased rounding of the RG8 normal avoids coherent bands in specular highlights.
@@ -287,13 +291,15 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
     const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const full = new THREE.Vector4(0, 0, 1, 1);
     const baker = createFinishBaker(renderer, side, bottom ? -1 : 1);
+    let layerStyle = '';
     async function maps(rect, isCurrent) {
+        const style = layerStyle;
         const images = await Promise.allSettled([
-            rasterize(artwork, rect, resolution, THREE.SRGBColorSpace, anisotropy),
-            rasterize(artwork, rect, resolution, THREE.NoColorSpace, anisotropy, coverageStyle)
+            rasterize(artwork, rect, resolution, THREE.SRGBColorSpace, anisotropy, layerStyle),
+            rasterize(artwork, rect, resolution, THREE.NoColorSpace, anisotropy, coverageStyle + layerStyle)
         ]);
         const failure = images.find(image => image.status === 'rejected');
-        if (failure || (isCurrent && !isCurrent())) {
+        if (failure || style !== layerStyle || (isCurrent && !isCurrent())) {
             for (const image of images) image.value?.dispose();
             if (failure) throw failure.reason;
             return null;
@@ -489,7 +495,31 @@ export async function boardSurface(side, width, height, bottom, renderer, redraw
         return [map, finish.texture, uniforms.pcbSelection.value,
             ...tiles.flatMap(tile => [tile.artwork.value, tile.finish.value])];
     }
-    return { material, textures, clearDetail: () => detail(), pauseDetail, detailForCamera, setSelection, applySelection, dispose() {
+    let layerVersion = 0;
+    async function setLayerStyle(css) {
+        const style = css ? '<style>' + css + '</style>' : '';
+        if (layerStyle === style) return;
+        layerStyle = style;
+        const version = ++layerVersion;
+        await detail();
+        const result = await maps(full, () => version === layerVersion);
+        if (!result) return;
+        if (version !== layerVersion) { result[0].dispose(); result[1].dispose(); return; }
+        map.dispose(); finish.dispose();
+        [map, finish] = result;
+        material.map = map;
+        uniforms.pcbFinish.value = finish.texture;
+        for (const tile of tiles) {
+            release(tile);
+            tile.artwork.value = map;
+            tile.finish.value = finish.texture;
+        }
+        wanted = [];
+        redraw();
+        return true;
+    }
+    return { material, textures, clearDetail: () => detail(), pauseDetail, detailForCamera, setSelection, setLayerStyle, applySelection, dispose() {
+        layerVersion++;
         wanted = [];
         baker.dispose();
         tiles.forEach(release);

@@ -40,7 +40,7 @@ export function maskDropSlope(t, weight) {
 
 // Slopes of two height fields in board millimetres. These are representative
 // finish parameters, since the artwork does not specify a fabric or grain size.
-export const maskRelief = `
+const grainRelief = `
     float grainHeight(vec2 cell) {
         vec3 p = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
         p += dot(p, p.yzx + 33.33);
@@ -52,69 +52,99 @@ export const maskRelief = `
         float c = grainHeight(cell + vec2(0,1)), d = grainHeight(cell + 1.0);
         return 6.0*f*(1.0-f) * vec2(mix(b-a, d-c, t.y), mix(c-a, d-b, t.x));
     }
-    vec2 maskSlope(vec2 mm) {
-        // Crossing yarns, with alternating over/under at adjacent crossings.
-        // Filter each direction separately so a grazing view can still resolve
-        // ridges running along the foreshortened axis.
-        // Period from the rectified MicroH7 photo. Heights are appearance
-        // estimates in mm; differentiating height keeps depth independent of pitch.
-        const vec2 pitch = vec2(0.76, 0.57);
-        const vec2 heightAmplitude = vec2(0.00028, 0.00040);
-        const float crossingAmplitude = 0.000304;
-        const float tau = 6.2831853;
-        vec2 cycles = mm / pitch;
-        vec2 phase = tau * cycles;
-        vec2 visible = 1.0 - smoothstep(vec2(0.20), vec2(0.50), fwidth(cycles));
-        vec2 slope = (tau * heightAmplitude / pitch) * sin(phase) * visible;
-        float crossing = 0.5 * (cycles.x + cycles.y);
-        float other = 0.5 * (cycles.x - cycles.y);
-        vec2 interlace = sin(tau * vec2(crossing, other)) *
-            (1.0 - smoothstep(vec2(0.20), vec2(0.50), fwidth(vec2(crossing, other))));
-        slope += (0.5 * tau * crossingAmplitude / pitch) *
-            vec2(interlace.x + interlace.y, interlace.x - interlace.y);
-
-        // Gradient of smoothly interpolated random micro-height, rotated so
-        // its sampling grid does not line up with the weave.
+    vec2 lacquerGrainSlope(vec2 mm) {
+        // Rotate the random micro-height grid relative to the weave.
         const mat2 rotation = mat2(0.8, 0.6, -0.6, 0.8);
         vec2 grain = rotation * mm / 0.045;
         vec2 dx = dFdx(grain), dy = dFdy(grain);
         float footprint = max(length(dx), length(dy));
         float resolved = 1.0 - smoothstep(1.0, 2.0, footprint);
-        if (resolved > 0.0) {
-            // Average the slope across the projected pixel while the grain is
-            // partially resolved. The same filter works on a texel during baking.
-            vec2 gradient;
-            if (footprint < 0.15) {
-                gradient = grainGradient(grain);
-            } else {
-                vec2 a = 0.25 * (dx + dy), b = 0.25 * (dx - dy);
-                gradient = 0.25 * (grainGradient(grain-a) + grainGradient(grain+a) +
-                                   grainGradient(grain-b) + grainGradient(grain+b));
-            }
-            slope += 0.024 * resolved * (transpose(rotation) * gradient);
+        if (resolved == 0.0) return vec2(0.0);
+        // Average across the projected pixel while the grain is partially resolved.
+        vec2 gradient;
+        if (footprint < 0.15) {
+            gradient = grainGradient(grain);
+        } else {
+            vec2 a = 0.25 * (dx + dy), b = 0.25 * (dx - dy);
+            gradient = 0.25 * (grainGradient(grain-a) + grainGradient(grain+a) +
+                               grainGradient(grain-b) + grainGradient(grain+b));
         }
-        return slope;
+        return 0.024 * resolved * (transpose(rotation) * gradient);
     }`;
 
-export function applyMaskRelief(material, shoulderProfile) {
+const weaveRelief = `
+    const float copperWeaveStrength = 0.5;
+    vec2 weaveBand(vec2 frequency) {
+        return 1.0 - smoothstep(vec2(0.20), vec2(0.50), frequency);
+    }
+    vec2 weaveSlope(vec2 mm) {
+        // Pitch from the rectified MicroH7 photo. Bundle widths and heights
+        // approximate the imprint left by a 1080-like plain weave in resin.
+        const vec2 pitch = vec2(0.76, 0.57);
+        const vec2 heightMm = vec2(0.00062, 0.00080);
+        const float tau = 6.2831853;
+        vec2 cycles = mm / pitch;
+        // Slight lateral wander along each bundle, continuous across PCB materials.
+        vec2 bendPhase = cycles.yx * vec2(tau / 7.0, tau / 9.0);
+        vec2 yarn = cycles + 0.035 * sin(bendPhase);
+        vec2 footprint = fwidth(yarn);
+        vec2 phase = tau * yarn;
+        vec2 c = cos(phase), s = sin(phase);
+        // Fourier coefficients of bands 44% and 68% of the pitch wide, rounded
+        // by a Gaussian of sigma 0.085 pitches. Filter each harmonic in screen space.
+        vec2 a = vec2(0.5422, 0.4661) * weaveBand(footprint);
+        vec2 b = vec2(0.0662, -0.1628) * weaveBand(2.0 * footprint);
+        vec2 d = vec2(-0.0496, 0.0074) * weaveBand(3.0 * footprint);
+        vec2 c2 = 2.0 * c * c - 1.0;
+        vec2 band = vec2(0.44, 0.68) + a*c + b*c2 + d*c*(2.0*c2-1.0);
+        vec2 bandSlope = -tau * s * (a + 4.0*b*c + 3.0*d*(2.0*c2+1.0));
+
+        // At a crossing one bundle rises and the other dips. On the next
+        // crossing their roles reverse. Differentiate the same height field.
+        vec2 diagonals = 0.5 * vec2(yarn.x + yarn.y, yarn.x - yarn.y);
+        vec2 filterWeight = weaveBand(fwidth(diagonals));
+        float lift = 0.75 * dot(cos(tau * diagonals), filterWeight) * 0.5;
+        vec2 wave = -0.75 * tau * 0.25 * sin(tau * diagonals) * filterWeight;
+        vec2 liftSlope = vec2(wave.x + wave.y, wave.x - wave.y);
+        vec2 slope = heightMm * bandSlope * vec2(1.0 + lift, 1.0 - lift)
+                   + (heightMm.x * band.x - heightMm.y * band.y) * liftSlope;
+        vec2 bendSlope = 0.035 * vec2(tau / 7.0, tau / 9.0) * cos(bendPhase);
+        return (slope + (slope * bendSlope).yx) / pitch;
+    }`;
+
+export const maskRelief = weaveRelief + grainRelief;
+
+const boardSlopeNormal = `
+    varying vec2 reliefMm;
+    vec3 withBoardSlope(vec3 n, vec2 slope) {
+        vec3 g = viewMatrix[0].xyz * slope.x + viewMatrix[1].xyz * slope.y;
+        return normalize(n - abs(dot(n, viewMatrix[2].xyz)) * (g - n * dot(n, g)));
+    }`;
+
+export function applySurfaceRelief(material, shoulderProfile) {
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
-    material.customProgramCacheKey = () => key + '/mask-relief';
+    material.customProgramCacheKey = () => key + (shoulderProfile ? '/mask-relief' : '/copper-weave');
     material.onBeforeCompile = function(shader, renderer) {
         previous.call(this, shader, renderer);
-        shader.uniforms.shoulderProfile = { value: shoulderProfile };
-        shader.vertexShader = maskVertexDeclarations + shader.vertexShader
-            .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + maskVertexAssignments);
+        if (shoulderProfile) shader.uniforms.shoulderProfile = { value: shoulderProfile };
+        const declarations = shoulderProfile ? maskVertexDeclarations : reliefVertexDeclaration;
+        const assignments = shoulderProfile ? maskVertexAssignments : reliefVertexAssignment;
+        shader.vertexShader = declarations + shader.vertexShader
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + assignments);
+        const functions = shoulderProfile ? meshMaskNormal : weaveRelief + boardSlopeNormal;
+        const normal = shoulderProfile ? 'lacquerNormal(normal)' : 'withBoardSlope(normal, copperWeaveStrength * weaveSlope(reliefMm))';
         shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', '#include <common>\n' + meshMaskNormal)
-            .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = lacquerNormal(normal);');
+            .replace('#include <common>', '#include <common>\n' + functions)
+            .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = ' + normal + ';');
     };
 }
 
-export const maskVertexDeclarations = 'attribute vec3 shoulder; varying vec3 maskShoulder; varying vec2 maskMm;\n';
-export const maskVertexAssignments = 'maskShoulder = shoulder; maskMm = position.xy;';
+const reliefVertexDeclaration = 'varying vec2 reliefMm;\n';
+const reliefVertexAssignment = 'reliefMm = position.xy;';
+export const maskVertexDeclarations = reliefVertexDeclaration + 'attribute vec3 shoulder; varying vec3 maskShoulder;\n';
+export const maskVertexAssignments = reliefVertexAssignment + ' maskShoulder = shoulder;';
 
-export const meshMaskNormal = maskRelief + `
-    varying vec2 maskMm;
+export const meshMaskNormal = maskRelief + boardSlopeNormal + `
     varying vec3 maskShoulder;
     uniform vec2 shoulderProfile; // signed copper height / width, edge weight
     float smoothDrop(float t) { return t*t*t * (10.0 + t * (6.0*t - 15.0)); }
@@ -135,7 +165,5 @@ export const meshMaskNormal = maskRelief + `
             vec3 profile = up + viewMatrix[0].xyz * gradient.x + viewMatrix[1].xyz * gradient.y;
             n = normalize(profile) * (dot(n, up) < 0.0 ? -1.0 : 1.0);
         }
-        vec2 slope = maskSlope(maskMm);
-        vec3 g = viewMatrix[0].xyz * slope.x + viewMatrix[1].xyz * slope.y;
-        return normalize(n - abs(dot(n, viewMatrix[2].xyz)) * (g - n * dot(n, g)));
+        return withBoardSlope(n, weaveSlope(reliefMm) + lacquerGrainSlope(reliefMm));
     }`;

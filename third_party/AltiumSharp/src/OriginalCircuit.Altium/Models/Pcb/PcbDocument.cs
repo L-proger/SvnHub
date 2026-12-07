@@ -171,14 +171,17 @@ public sealed class PcbDocument : IPcbDocument
     /// </summary>
     public Dictionary<string, string>? BoardParameters { get; set; }
 
-    private IReadOnlyList<CoordPoint>? _boardOutline;
+    private PcbBoardOutline? _boardOutline;
+    private PcbBoardOutline BoardOutline => _boardOutline ??= PcbBoardOutline.Parse(BoardParameters);
 
     /// <summary>
     /// The physical board outline as a closed polygon of world-space points, parsed from the
     /// Board6 parameter block (arc edges are tessellated). Empty when no outline is defined.
     /// </summary>
-    public IReadOnlyList<CoordPoint> GetBoardOutline()
-        => _boardOutline ??= PcbBoardOutline.Parse(BoardParameters);
+    public IReadOnlyList<CoordPoint> GetBoardOutline() => BoardOutline.Points;
+
+    /// <summary>Circular portions of the sampled outline, indexed by their outgoing edges.</summary>
+    public IReadOnlyList<PcbOutlineArc> GetBoardOutlineArcs() => BoardOutline.Arcs;
 
     /// <summary>Physical board extents, or the placed geometry bounds when there is no usable outline.</summary>
     public CoordRect GetBoardBounds() => GetOutlineBounds() ?? Bounds;

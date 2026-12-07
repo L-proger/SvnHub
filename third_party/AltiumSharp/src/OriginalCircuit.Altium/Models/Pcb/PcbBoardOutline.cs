@@ -3,6 +3,8 @@ using OriginalCircuit.Eda.Primitives;
 
 namespace OriginalCircuit.Altium.Models.Pcb;
 
+public readonly record struct PcbOutlineArc(int FirstEdge, int EdgeCount, CoordPoint Center);
+
 /// <summary>
 /// Parses the board outline (physical board shape) from the Board6 parameter block.
 ///
@@ -11,7 +13,7 @@ namespace OriginalCircuit.Altium.Models.Pcb;
 /// the next vertex and <c>KIND=1</c> is a circular arc (centre CX/CY, radius R, start/end angle
 /// SA/EA). The final vertex repeats the first to close the loop.
 /// </summary>
-internal static class PcbBoardOutline
+internal sealed record PcbBoardOutline(IReadOnlyList<CoordPoint> Points, IReadOnlyList<PcbOutlineArc> Arcs)
 {
     private const double ArcStepDegrees = 4.0; // tessellation resolution for arc edges
     private const double EndpointTolMils = 0.5;
@@ -24,9 +26,9 @@ internal static class PcbBoardOutline
     /// Builds the board outline as a closed polygon of world-space points (arcs tessellated),
     /// or an empty list when the parameter block carries no outline.
     /// </summary>
-    public static IReadOnlyList<CoordPoint> Parse(IReadOnlyDictionary<string, string>? boardParameters)
+    public static PcbBoardOutline Parse(IReadOnlyDictionary<string, string>? boardParameters)
     {
-        if (boardParameters is null) return Array.Empty<CoordPoint>();
+        if (boardParameters is null) return new([], []);
 
         var vertices = new List<Vertex>();
         for (int i = 0; ; i++)
@@ -58,23 +60,24 @@ internal static class PcbBoardOutline
                 vertices.RemoveAt(vertices.Count - 1);
         }
 
-        if (vertices.Count < 3) return Array.Empty<CoordPoint>();
+        if (vertices.Count < 3) return new([], []);
 
         var points = new List<CoordPoint>(vertices.Count);
+        var arcs = new List<PcbOutlineArc>();
         for (int i = 0; i < vertices.Count; i++)
         {
             var v = vertices[i];
             if (v.IsArc)
-                TessellateArc(v, vertices[(i + 1) % vertices.Count], points);
+                TessellateArc(v, vertices[(i + 1) % vertices.Count], points, arcs);
             else
                 points.Add(new CoordPoint(Coord.FromMils(v.XMils), Coord.FromMils(v.YMils)));
         }
-        return points;
+        return new(points, arcs);
     }
 
     // Appends the arc's start point plus intermediate samples (the next vertex contributes the
     // end point on its own iteration), walking the circle in the resolved direction.
-    private static void TessellateArc(Vertex v, Vertex next, List<CoordPoint> points)
+    private static void TessellateArc(Vertex v, Vertex next, List<CoordPoint> points, List<PcbOutlineArc> arcs)
     {
         var (clockwise, sweep) = ResolveArc(v, next);
         double r = v.RMils > 0 ? v.RMils : Hypot(v.XMils - v.CxMils, v.YMils - v.CyMils);
@@ -88,6 +91,7 @@ internal static class PcbBoardOutline
         int steps = Math.Max(1, (int)Math.Ceiling(sweep / ArcStepDegrees));
         double sweepRad = sweep * Math.PI / 180.0 * (clockwise ? -1.0 : 1.0);
 
+        arcs.Add(new(points.Count, steps, new(Coord.FromMils(v.CxMils), Coord.FromMils(v.CyMils))));
         for (int s = 0; s < steps; s++) // exclude the end point (added by the next vertex)
         {
             double a = startAngle + sweepRad * (s / (double)steps);

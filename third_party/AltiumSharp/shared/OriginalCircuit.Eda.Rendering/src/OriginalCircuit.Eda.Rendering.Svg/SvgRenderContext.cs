@@ -47,6 +47,22 @@ public sealed class SvgRenderContext : IRenderContext
 
     private static string Fmt(double v) => v.ToString("G", CultureInfo.InvariantCulture);
 
+    /// <summary>Paint the positive (white) parts of monochrome artwork, retaining transparent knockouts.</summary>
+    public void ColorizeCoverage(uint color)
+    {
+        var mask = new XElement("mask", new XAttribute("id", "layer-coverage"),
+            new XAttribute("maskUnits", "userSpaceOnUse"), new XAttribute("x", 0), new XAttribute("y", 0),
+            new XAttribute("width", Fmt(_width)), new XAttribute("height", Fmt(_height)));
+        foreach (var child in _root.Elements().Where(e => e.Name != "defs").ToArray())
+        {
+            child.Remove();
+            mask.Add(child);
+        }
+        _root.Add(new XElement("defs", mask));
+        _root.Add(new XElement("rect", new XAttribute("width", Fmt(_width)), new XAttribute("height", Fmt(_height)),
+            new XAttribute("fill", ToSvgColor(color)), new XAttribute("mask", "url(#layer-coverage)")));
+    }
+
     /// <summary>Embeds the typefaces actually used by text in this drawing.</summary>
     public void EmbedFonts(Func<string, bool, bool, byte[]?> readFont)
     {

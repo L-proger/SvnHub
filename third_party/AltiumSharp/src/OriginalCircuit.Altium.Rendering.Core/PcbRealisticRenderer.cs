@@ -198,7 +198,9 @@ public sealed class PcbRealisticRenderer
                 context.SaveState();
                 context.SetClipPath(openings, metal.Where(m => m.HasOpening).Select(m => m.OpeningArcSteps).ToArray());
                 paintSubstrate();
-                paintCopper(); // The base pass's separate via-hole paint stays outside this clip.
+                context.BeginGroup("exposed-copper");
+                paintCopper();
+                context.EndGroup();
                 context.RestoreState();
             }
             context.EndGroup();
@@ -238,15 +240,20 @@ public sealed class PcbRealisticRenderer
         if (!milling.IsEmpty)
         {
             context.BeginGroup("cutouts");
-            foreach (var t in milling.Tracks) DrawTrack(context, t, _backgroundArgb);
-            foreach (var a in milling.Arcs) DrawArc(context, a, _backgroundArgb);
-            foreach (var f in milling.Fills) DrawFill(context, f, _backgroundArgb);
-            foreach (var r in milling.Regions) DrawRegion(context, r, _backgroundArgb);
+            DrawMilling(context, milling);
             context.EndGroup();
         }
 
         if (clip) context.RestoreState();
         if (bottom) context.RestoreState();
+    }
+
+    private void DrawMilling(IRenderContext context, PcbBoardMilling milling)
+    {
+        foreach (var t in milling.Tracks) DrawTrack(context, t, _backgroundArgb);
+        foreach (var a in milling.Arcs) DrawArc(context, a, _backgroundArgb);
+        foreach (var f in milling.Fills) DrawFill(context, f, _backgroundArgb);
+        foreach (var r in milling.Regions) DrawRegion(context, r, _backgroundArgb);
     }
 
     // Draws every copper feature on the side (tracks/arcs/fills/regions + text + pad/via metal) in one
@@ -255,16 +262,101 @@ public sealed class PcbRealisticRenderer
     private void DrawCopperLayer(IRenderContext context, Collected collected, List<MetalFeature> metal,
         int copperLayer, uint color, uint knockoutColor)
     {
-        foreach (var t in collected.Tracks) if (t.Layer == copperLayer) DrawTrack(context, t, color);
-        foreach (var a in collected.Arcs) if (a.Layer == copperLayer) DrawArc(context, a, color);
-        foreach (var f in collected.Fills) if (f.Layer == copperLayer) DrawFill(context, f, color);
+        DrawLayerPrimitives(context, collected, copperLayer, color, knockoutColor, true);
+        foreach (var m in metal) context.FillRoundedContour(m.CopperXs, m.CopperYs, color, m.CopperArcSteps);
+    }
+
+    private void DrawLayerPrimitives(IRenderContext context, Collected collected, int layer,
+        uint color, uint knockoutColor, bool physicalCopper)
+    {
+        foreach (var t in collected.Tracks) if (t.ArtworkLayer == layer) DrawTrack(context, t, color);
+        foreach (var a in collected.Arcs) if (a.ArtworkLayer == layer) DrawArc(context, a, color);
+        foreach (var f in collected.Fills) if (f.ArtworkLayer == layer) DrawFill(context, f, color);
         // Skip keepout/cutout regions: they mark the ABSENCE of copper (e.g. the keepout around a fiducial
         // pad). Drawing them as copper would fill the area — leaving laminate to show through instead.
         foreach (var r in collected.Regions)
-            if (r.Layer == copperLayer && !r.IsKeepout && r.Kind != 1) DrawRegion(context, r, color);
+            if (r.ArtworkLayer == layer && (!physicalCopper || (!r.IsKeepout && r.Kind != 1))) DrawRegion(context, r, color);
         foreach (var (text, owner) in collected.Texts)
-            if (text.Layer == copperLayer && IsTextVisible(text, owner)) DrawText(context, text, color, knockoutColor);
-        foreach (var m in metal) context.FillRoundedContour(m.CopperXs, m.CopperYs, color, m.CopperArcSteps);
+            if (text.ArtworkLayer == layer && IsTextVisible(text, owner)) DrawText(context, text, color, knockoutColor);
+    }
+
+    /// <summary>Draw one document layer in top-view coordinates for the layer inspector.</summary>
+    public void RenderInspectionLayer(PcbDocument board, IRenderContext context, int layer, uint color)
+    {
+        var collected = Collect(board, null);
+        var stack = board.GetStackup();
+        var slice = stack?.ForLayer(layer);
+        bool Intersects(PcbVia via)
+        {
+            if (slice != null && stack?.ForLayer(via.StartLayer) is { } start && stack.ForLayer(via.EndLayer) is { } end)
+                return slice.CenterZMm >= Math.Min(start.CenterZMm, end.CenterZMm) && slice.CenterZMm <= Math.Max(start.CenterZMm, end.CenterZMm);
+            return layer >= Math.Min(via.StartLayer, via.EndLayer) && layer <= Math.Max(via.StartLayer, via.EndLayer);
+        }
+        if (slice?.Kind == PcbStackupLayerKind.Dielectric)
+        {
+            if (MapOutline(board.GetBoardOutline()) is { } outline) context.FillPolygon(outline.X, outline.Y, color);
+            DrawMilling(context, PcbBoardMilling.Select(board, collected.Tracks, collected.Arcs, collected.Fills, collected.Regions));
+            foreach (var pad in collected.Pads) DrawPadHole(context, pad, _backgroundArgb);
+            foreach (var via in collected.Vias.Where(Intersects)) DrawViaHole(context, via, _backgroundArgb);
+            return;
+        }
+        DrawLayerPrimitives(context, collected, layer, color, _backgroundArgb, PcbLayerGroups.IsCopper(layer));
+        bool paste = PcbLayerGroups.IsPaste(layer), padMaster = layer is 0x01030018 or 0x01030019;
+        bool bottom = layer is 36 or 0x01030019;
+        var pasteExpansion = paste ? board.Rules.OfType<PcbPasteMaskExpansionRule>()
+            .Where(r => r.Enabled).OrderBy(r => r.Priority).FirstOrDefault()?.Expansion ?? Coord.Zero : Coord.Zero;
+        foreach (var pad in collected.Pads)
+        {
+            if (layer is 55 or 73 or 81) { DrawPadHole(context, pad, color); continue; }
+            bool internalPad = PcbLayerGroups.IsMidCopper(layer) && pad.Layer == 74 && pad.IsPlated;
+            if (paste)
+            {
+                if (pad.Layer != (bottom ? 32 : 1) && !(bottom ? pad.IsBottomPasteEnabled : pad.IsTopPasteEnabled)) continue;
+            }
+            else if (padMaster)
+            {
+                if (pad.Layer != 74 && pad.Layer != (bottom ? 32 : 1)) continue;
+            }
+            else if (!internalPad && pad.ArtworkLayer != layer) continue;
+            var size = internalPad ? pad.SizeMiddle : bottom ? pad.SizeBottom : pad.SizeTop;
+            var shape = internalPad ? pad.ShapeMiddle : bottom ? pad.ShapeBottom : pad.ShapeTop;
+            var sx = size.X;
+            var sy = size.Y;
+            if (internalPad && pad.Mode == 2 && layer - 2 < pad.LayerXSizes.Length)
+            {
+                var index = layer - 2;
+                if (pad.LayerXSizes[index] > 0) sx = Coord.FromRaw(pad.LayerXSizes[index]);
+                if (pad.LayerYSizes[index] > 0) sy = Coord.FromRaw(pad.LayerYSizes[index]);
+                if (pad.InternalLayerShapes[index] != 0) shape = (PadShape)pad.InternalLayerShapes[index];
+            }
+            var expansion = paste ? EffectiveSolderMaskExpansion(pad.PasteMaskExpansionMode, pad.PasteMaskExpansion, pasteExpansion) : Coord.Zero;
+            var outline = PadContour(pad.Location, sx, sy, shape, pad.GetCornerRadiusPercentage(bottom ? 32 : internalPad ? layer : 1),
+                expansion, pad.Rotation, out var steps);
+            if (outline.X.Length >= 3) context.FillRoundedContour(outline.X, outline.Y, color, steps);
+        }
+        foreach (var via in collected.Vias)
+        {
+            if (layer is 55 or 73 or 82) { DrawViaHole(context, via, color); continue; }
+            if (layer != 74 && !(PcbLayerGroups.IsMidCopper(layer) && Intersects(via))) continue;
+            var diameter = layer is >= 1 and <= 32 && via.Diameters[layer - 1] > Coord.Zero
+                ? via.Diameters[layer - 1] : via.Diameter;
+            var (x, y) = _transform.WorldToScreen(via.Location);
+            double radius = _transform.ScaleValue(diameter) / 2;
+            context.FillEllipse(x, y, radius, radius, color);
+        }
+        foreach (var body in board.ComponentBodies.OfType<PcbComponentBody>())
+            if (body.ArtworkLayer == layer && body.Outline.Count >= 3)
+            {
+                var contour = MapContour(body.Outline);
+                context.FillPolygon(contour.X, contour.Y, color);
+            }
+        if (PcbLayerGroups.IsMidCopper(layer) || layer == 74 || padMaster)
+        {
+            foreach (var pad in collected.Pads.Where(p => p.Layer == 74)) DrawPadHole(context, pad, _backgroundArgb);
+            foreach (var via in collected.Vias)
+                if (layer == 74 || (!padMaster && Intersects(via)))
+                    DrawViaHole(context, via, _backgroundArgb);
+        }
     }
 
     /// <summary>Finished mask apertures in the renderer's coordinates, before the bottom-view mirror.</summary>
@@ -368,7 +460,7 @@ public sealed class PcbRealisticRenderer
     // object), so a naive collect would draw component pads twice; a from-scratch board, conversely, may
     // hold primitives only under a component. Reference de-dup covers both. Component children are already
     // baked into world coordinates by the reader, so they collect flat alongside doc-level ones.
-    private static Collected Collect(PcbDocument document, int sideSignalLayer)
+    private static Collected Collect(PcbDocument document, int? sideSignalLayer)
     {
         var c = new Collected();
         var components = document.Components;
@@ -391,7 +483,7 @@ public sealed class PcbRealisticRenderer
             foreach (var p in pads.Cast<PcbPad>()) if (seenPads.Add(p)) c.Pads.Add(p);
             foreach (var via in vias.Cast<PcbVia>())
             {
-                if ((via.StartLayer == sideSignalLayer || via.EndLayer == sideSignalLayer) && seenVias.Add(via))
+                if ((sideSignalLayer is null || via.StartLayer == sideSignalLayer || via.EndLayer == sideSignalLayer) && seenVias.Add(via))
                     c.Vias.Add(via);
             }
         }

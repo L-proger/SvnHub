@@ -101,6 +101,11 @@ public sealed class PcbText : IPcbText
     /// </summary>
     public int Layer { get; set; } = 1;
 
+    /// <summary>Layer used for display when the legacy byte cannot represent an extended layer.</summary>
+    public int ArtworkLayer => ExtendedLayerId ?? Layer;
+    internal int? ExtendedLayerId { get; set; }
+
+
     /// <summary>
     /// Whether the text is mirrored.
     /// </summary>

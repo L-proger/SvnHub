@@ -17,6 +17,10 @@ public sealed class PcbRegion : IPcbRegion
     /// </summary>
     public int Layer { get; set; }
 
+    /// <summary>Layer specified by the extended mechanical token when present.</summary>
+    public int ArtworkLayer => PcbStackup.ArtworkLayer(Layer, V7LayerName);
+
+
     /// <summary>Net index into the board's net list (0xFFFF = no net).</summary>
     public ushort NetIndex { get; set; } = 0xFFFF;
 
@@ -328,6 +332,59 @@ public sealed class PcbRegion : IPcbRegion
     /// propagate here automatically.
     /// </summary>
     internal PcbShapeBasedRegion? ShapeBasedTwin { get; set; }
+
+    /// <summary>Maps circular edges of the shape-based twin to the sampled Regions6 boundary.</summary>
+    public IEnumerable<PcbOutlineArc> GetOutlineArcs()
+    {
+        if (ShapeBasedTwin is not { Outline: var vertices } || _outline.Count < 3) yield break;
+        // Regions6 points truncate fractional raw coordinates. Only associate a run
+        // when the endpoints and the samples agree with the explicitly stored circle.
+        const double tolerance = 2;
+        int IndexOf(PcbExtendedVertex v) => _outline.FindIndex(p =>
+            Math.Abs((long)p.X.ToRaw() - v.X) <= tolerance && Math.Abs((long)p.Y.ToRaw() - v.Y) <= tolerance);
+        for (var i = 0; i < vertices.Count; i++)
+        {
+            var v = vertices[i];
+            if (v.IsRoundRaw == 0 || v.Radius <= 0) continue;
+            var next = vertices[(i + 1) % vertices.Count];
+            var start = IndexOf(v);
+            var end = IndexOf(next);
+            if (start < 0 || end < 0) continue;
+            var count = (end - start + _outline.Count) % _outline.Count;
+            if (count == 0 && Math.Abs(v.EndAngle - v.StartAngle) >= 359.999) count = _outline.Count;
+            if (count == 0) continue;
+            // Regions6 uses both inscribed and circumscribed polylines. In the
+            // latter the edges touch the authored circle between the vertices.
+            bool inscribed = true, circumscribed = true;
+            for (var j = 0; j < count && (inscribed || circumscribed); j++)
+            {
+                var a = _outline[(start + j) % _outline.Count];
+                var b = _outline[(start + j + 1) % _outline.Count];
+                double ax = (double)a.X.ToRaw() - v.CenterX, ay = (double)a.Y.ToRaw() - v.CenterY;
+                double bx = (double)b.X.ToRaw() - v.CenterX, by = (double)b.Y.ToRaw() - v.CenterY;
+                bool endsOnCircle = Math.Abs(double.Hypot(ax, ay) - v.Radius) <= tolerance
+                    && Math.Abs(double.Hypot(bx, by) - v.Radius) <= tolerance;
+                inscribed &= endsOnCircle;
+                double dx = bx - ax, dy = by - ay, length = double.Hypot(dx, dy);
+                // The sampled store may repeat a span endpoint to coordinate precision.
+                if (length <= 2 * tolerance)
+                    circumscribed &= endsOnCircle;
+                else
+                {
+                    double lineDistance = Math.Abs(ax * dy - ay * dx) / length;
+                    double t = Math.Clamp(-(ax * dx + ay * dy) / (length * length), 0, 1);
+                    double segmentDistance = double.Hypot(ax + t * dx, ay + t * dy);
+                    // At a terminal tangent, rounding the endpoints can move the
+                    // perpendicular foot beyond the segment. Test radial error in
+                    // both distances, in the same units as the stored coordinates.
+                    circumscribed &= Math.Abs(lineDistance - v.Radius) <= tolerance
+                        && Math.Abs(segmentDistance - v.Radius) <= tolerance;
+                }
+            }
+            if (inscribed || circumscribed)
+                yield return new(start, count, new(Coord.FromRaw(v.CenterX), Coord.FromRaw(v.CenterY)));
+        }
+    }
 
     /// <summary>
     /// Adds a point to the region outline.

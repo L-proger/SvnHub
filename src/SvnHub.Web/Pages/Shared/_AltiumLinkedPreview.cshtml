@@ -11,7 +11,10 @@
 <section class="altium-linked" data-altium-linked data-index-url="@PreviewUrl(Model.AltiumDocumentPath, "connections")" aria-label="Linked schematic and board">
     <div class="d-flex align-items-center gap-3 flex-wrap mb-2">
         <a href="@ProjectUrl(Model.ActiveProjectDocument?.DocumentPath, false)">Project documents</a>
-        <button type="button" class="btn btn-sm repo-view-tool ms-auto" data-linked-expand hidden>Expand view</button>
+        <div class="d-flex align-items-center justify-content-end flex-wrap gap-1 ms-auto">
+            @await Html.PartialAsync("Shared/_AltiumSelectionActions")
+            <button type="button" class="btn btn-sm repo-view-tool" data-linked-expand hidden>Expand view</button>
+        </div>
     </div>
     <div class="altium-linked-panes">
         <section class="altium-preview" data-altium-preview aria-label="Schematic">

@@ -70,6 +70,26 @@ test('a drilled copper rim carries the barrel normals through clipping', () => {
     assert.ok(rim >= 32 && clipped >= 2 && straight >= 2);
 });
 
+test('the clipped copper and mask walls share the curved laminate normals', () => {
+    const ring = Array.from({length: 24}, (_, i) => [Math.cos(i * Math.PI / 12), Math.sin(i * Math.PI / 12)]);
+    const layers = [{ path: 'M-2 -2H2V2H-2Z' }];
+    const meshes = triangulateBoardSide(paths, polygons, { bores: [], layer: {
+        profile: [ring], profileCurves: [{ring: 0, start: 0, normals: [...ring, ring[0]].flat()}],
+        copper: layers, mask: layers, silk: [], openings: [], copperMm: 0.035, maskMm: 0.015
+    } });
+    for (const name of ['copper', 'mask']) {
+        const {positions, normals} = meshes.find(mesh => mesh.name === name);
+        let checked = 0;
+        for (let i = 0; i < positions.length; i += 3) {
+            if (normals[i + 2] !== 0) continue;
+            const x = positions[i], y = positions[i + 1], r = Math.hypot(x, y);
+            assert.ok(Math.hypot(normals[i] - x/r, normals[i+1] - y/r) < 0.00003);
+            checked++;
+        }
+        assert.ok(checked >= ring.length, name);
+    }
+});
+
 test('physical profile nesting, overlapping drills and partial mask caps keep their fill rules', () => {
     const rect = (left, bottom, right, top) => [[left, bottom], [right, bottom], [right, top], [left, top]];
     const tented = rect(1, 1, 4, 4);
@@ -270,9 +290,9 @@ test('physical board surface preserves openings, mask height, silk and tented bo
         return hits;
     }
     for (const [x, y, layers] of [
-        [3.2, 3.35, { copper: 0.07 }],
-        [4.8, 2.13, { copper: 0.07, mask: 0.095 }],
-        [5.3, 2.4, { copper: 0.07, silk: 0.095 }],
+        [3.2, 3.35, { core: 0, copper: 0.07 }],
+        [4.8, 2.13, { core: 0, copper: 0.07, mask: 0.095 }],
+        [5.3, 2.4, { core: 0, copper: 0.07, mask: 0.095, silk: 0.095 }],
         [7.53, 7.26, { core: 0, mask: 0.025 }],
         [6.71, 2.79, { mask: 0.025 }]
     ]) {

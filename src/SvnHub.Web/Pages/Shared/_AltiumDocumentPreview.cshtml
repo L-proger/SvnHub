@@ -37,6 +37,13 @@
                             aria-pressed="false"
                             data-altium-url="@altiumBottomUrl">Bottom</button>
                 </div>
+                <div class="dropdown">
+                    <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" data-pcb-layers>Layers</button>
+                    <div class="dropdown-menu pcb-layer-menu p-2">
+                        <div data-pcb-layer-list></div>
+                        <div class="small text-muted" role="status" data-pcb-layer-status></div>
+                    </div>
+                </div>
                 <label class="small align-self-center text-nowrap" hidden>
                     <input type="checkbox" class="form-check-input me-1" data-altium-geometry disabled />
                     Mesh surface
@@ -47,7 +54,11 @@
                 </label>
             </div>
         }
-        <div class="d-flex gap-1 ms-auto">
+        <div class="d-flex align-items-center justify-content-end flex-wrap gap-1 ms-auto">
+            @if (!Model.LinkedView)
+            {
+                @await Html.PartialAsync("Shared/_AltiumSelectionActions")
+            }
             <button type="button" class="btn btn-sm repo-view-tool" data-altium-reset>Reset view</button>
             @if (!Model.LinkedView)
             {
@@ -72,6 +83,10 @@
                     <dt class="altium-stats-memory" title="Estimated texture storage, including mipmaps and render textures">Texture VRAM</dt><dd class="altium-stats-memory" data-stat="textures">—</dd>
                     <dt title="Estimated vertex and index buffer storage, including hidden meshes">Geometry VRAM</dt><dd data-stat="geometry">—</dd>
                 </dl>
+                <label class="d-flex align-items-center gap-1 mt-2">
+                    <input type="checkbox" class="form-check-input mt-0" data-board-wireframe />
+                    Wireframe
+                </label>
             </details>
         </div>
         <div class="small text-muted mt-1" role="status" data-altium-status hidden></div>

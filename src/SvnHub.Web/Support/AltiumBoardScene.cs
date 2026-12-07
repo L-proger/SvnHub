@@ -96,12 +96,13 @@ public static class AltiumBoardScene
             });
         }
         var thickness = stack?.TotalThicknessMm;
+        var profile = AltiumBoardProfile.Build(board, bounds, milling, ct);
         return new
         {
             width = bounds.Width.ToMm(), height = bounds.Height.ToMm(),
             hasStackThickness = thickness is > 0,
             thickness = thickness is > 0 ? thickness.Value : 1.6,
-            hasOutline = outline.Count >= 3, profile = AltiumBoardProfile.Build(outline, bounds, milling, ct),
+            hasOutline = outline.Count >= 3, profile = profile.Rings, profileCurves = profile.Curves,
             holes = drills.Holes, bodies, revision, missing, coreColor = (core.R << 16) | (core.G << 8) | core.B,
             platingColor = (colors.Finish.R << 16) | (colors.Finish.G << 8) | colors.Finish.B,
             top = Surface(PcbViewSide.Top), bottom = Surface(PcbViewSide.Bottom)

@@ -35,6 +35,8 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     }
 
     let svg = null;
+    let viewport;
+    let layers;
     let baseViewBox = null;
     let panStart = null;
 
@@ -130,6 +132,8 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
         svg.style.display = 'block';
         svg.style.pointerEvents = 'all';
+        viewport = { width, height };
+        layers?.showSvg(svg, frame.dataset.boardSide, viewport);
         resetView();
 
         previewDocument.addEventListener('wheel', (event) => {
@@ -171,6 +175,21 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
     const status = root.querySelector('[data-altium-status]');
     const modes = Array.from(root.querySelectorAll('[data-altium-mode]'));
     const moduleUrl = new URL('altium-board-3d.js', document.currentScript.src);
+    const layersButton = root.querySelector('[data-pcb-layers]');
+    let loadingLayers;
+    layersButton?.addEventListener('shown.bs.dropdown', async () => {
+        const message = root.querySelector('[data-pcb-layer-status]');
+        if (layers || loadingLayers) return;
+        message.textContent = 'Loading layers…';
+        try {
+            loadingLayers = import(new URL('altium-board-layers.js', moduleUrl));
+            const { boardLayers } = await loadingLayers;
+            layers = await boardLayers(root, stage.dataset.altiumUrl, state => boardControls?.setLayers(state));
+            layers.showSvg(svg, frame.dataset.boardSide, viewport);
+        } catch (error) {
+            message.textContent = 'Could not load layers. ' + error.message;
+        } finally { loadingLayers = null; }
+    });
     let mode = '2d';
     let side = 'top';
     let view = null;
@@ -217,6 +236,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
 
     function showSvg() {
         const url = buttons.find(button => button.dataset.altiumSide === side)?.dataset.altiumUrl;
+        frame.dataset.boardSide = side;
         if (url && frame.getAttribute('src') !== url) frame.src = url;
     }
 
@@ -251,6 +271,7 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
                     boardControls = controls;
                     geometryToggle.disabled = false;
                     controls.setComponentsVisible(componentsToggle.checked);
+                    if (layers) controls.setLayers(layers.state());
                 }));
             view = await loading;
             setStatus(view.notice);

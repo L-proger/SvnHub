@@ -1,3 +1,4 @@
+import { forEachProfileCurveEdge } from './altium-board-profile.js';
 import { ShapeUtils, Vector2 } from '../lib/three/three.core.min.js';
 import { maskShoulderWidthMm, maskEdgeWeight, maskDrop, maskDropSlope } from './altium-mask-relief.js';
 
@@ -300,12 +301,13 @@ function connectShoulderRims(triangles, points, upperRim) {
 export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
     // The same drill cuts the laminate and both external layers. Carry its
     // barrel normals onto the parts of its boundary that survive clipping.
-    const drillArcs = new WallArcs();
+    const cutArcs = new WallArcs();
+    forEachProfileCurveEdge(layer.profile, layer.profileCurves, (a, b, start, end) => cutArcs.add(a, b, start, end));
     for (const { ring, normals } of bores) {
         if (!normals) continue;
         for (let i = 0; i < ring.length; i++) {
             const j = (i + 1) % ring.length;
-            drillArcs.add(ring[i], ring[j], normals.subarray(2 * i, 2 * i + 2), normals.subarray(2 * j, 2 * j + 2));
+            cutArcs.add(ring[i], ring[j], normals.subarray(2 * i, 2 * i + 2), normals.subarray(2 * j, 2 * j + 2));
         }
     }
     let owned = new Set();
@@ -505,7 +507,7 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
                 const n = mesh.positions.length / 3;
                 mesh.positions.push(x, y, baseZ, a, b, baseZ, a, b, h, x, y, z);
                 const nx = (b - y) / length, ny = (x - a) / length;
-                const [start, end] = drillArcs.forEdge(x, y, a, b, nx, ny)
+                const [start, end] = cutArcs.forEdge(x, y, a, b, nx, ny)
                     ?? arcs.forEdge(x, y, a, b, nx, ny) ?? [[nx, ny], [nx, ny]];
                 mesh.normals.push(...start, 0, ...end, 0, ...end, 0, ...start, 0);
                 // The vertical cut face keeps its wall normal.
@@ -561,15 +563,16 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
         const mask = withTemporaryPaths(() => intersect(minus(region(layer.mask), region(layer.openings, openingArcs)), sheet));
         const silk = withTemporaryPaths(() => intersect(region(layer.silk), sheet));
         if (sheet !== solid) release(sheet);
-        // Silk shares the height of its supporting face. Partition just that
-        // face to avoid coplanar triangles; preserve the backing below the mask.
+        // Each material can be hidden independently. Ink follows the same
+        // height bands as the supporting surface, which stays continuous.
         function printedFace(area, name, profile, ink, bandMidHeight) {
-            face(minus(area, ink), name, profile, bandMidHeight);
+            face(area, name, profile, bandMidHeight);
             face(intersect(area, ink), 'silk', profile, bandMidHeight);
         }
         withTemporaryPaths(() => {
             const inkInOpenings = minus(silk, mask);
-            printedFace(minus(solid, copper), 'core', flat(0), inkInOpenings);
+            face(solid, 'core', flat(0));
+            face(minus(inkInOpenings, copper), 'silk', flat(0));
             printedFace(copper, 'copper', flat(copperMm), inkInOpenings);
         });
         release(solid);
@@ -582,7 +585,7 @@ export function triangulateBoardSide(PathKit, Clipper, { layer, bores }) {
         const width = maskShoulderWidthMm;
         const weight = maskEdgeWeight(copperMm, maskMm);
         const nearest = edgeDistance(copperRings, width / 2 + 0.002, (x, y, a, b, nx, ny) =>
-            drillArcs.forEdge(x, y, a, b, nx, ny) ?? copperArcs.forEdge(x, y, a, b, nx, ny));
+            cutArcs.forEdge(x, y, a, b, nx, ny) ?? copperArcs.forEdge(x, y, a, b, nx, ny));
         const shoulderHeight = t => maskMm + copperMm * (1 - maskDrop(t, weight));
         const slope = side => (x, y) => {
             const [d, dx, dy] = nearest(x, y, side);

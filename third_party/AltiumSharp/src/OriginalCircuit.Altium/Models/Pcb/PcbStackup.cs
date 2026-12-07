@@ -49,8 +49,8 @@ public sealed class PcbStackupLayer
 
     /// <summary>
     /// The classic small-integer layer id used by primitives (1=Top, 32=Bottom, 2..31=mid copper,
-    /// 33/34=overlay, 35/36=paste, 37/38=solder mask), or <see langword="null"/> for dielectric
-    /// cores which carry no primitives.
+    /// 33/34=overlay, 35/36=paste, 37/38=solder mask). Extended layers and dielectrics
+    /// retain the packed ID. A synthetic dielectric without an ID has a null value.
     /// </summary>
     public int? Layer { get; internal set; }
 
@@ -90,17 +90,10 @@ public sealed class PcbStackup
 
     private PcbStackup(List<PcbStackupLayer> layers, bool isFallback)
     {
-        // Assign small-integer layer ids to copper entries by stack position: the top-most copper is
-        // the Top Layer (1), the bottom-most is the Bottom Layer (32), and any layers in between are
-        // Mid-Layer 1..30 (2..31) in top-to-bottom order. (Verified against real boards.)
+        // Older stacks omit IDs. Only those entries need the positional fallback.
         var copper = layers.Where(l => l.IsCopper).ToList();
         for (int i = 0; i < copper.Count; i++)
-        {
-            if (i == 0) copper[i].Layer = 1;
-            else if (i == copper.Count - 1) copper[i].Layer = 32;
-            else copper[i].Layer = i + 1; // Mid-Layer i -> id i+1
-        }
-        if (copper.Count == 1) copper[0].Layer = 1;
+            copper[i].Layer ??= i == 0 ? 1 : i == copper.Count - 1 ? 32 : i + 1;
 
         // Compute absolute Z from the top down so the bottom face lands on Z=0.
         TotalThicknessMm = layers.Sum(l => l.ThicknessMm);
@@ -115,6 +108,26 @@ public sealed class PcbStackup
         Layers = layers;
         IsFallback = isFallback;
     }
+
+    /// <summary>Match a packed Board6 layer identifier to the primitive ID, preserving extended layers.</summary>
+    public static int DecodeLayerId(int packed) => packed switch
+    {
+        >= 0x01000001 and <= 0x0100001f => packed - 0x01000000,
+        0x0100ffff => 32,
+        >= 0x01010001 and <= 0x01010010 => packed - 0x01010000 + 38,
+        >= 0x01020001 and <= 0x01020010 => packed - 0x01020000 + 56,
+        >= 0x01030006 and <= 0x0103000b => packed - 0x01030006 + 33,
+        >= 0x0103000c and <= 0x0103000d => packed - 0x0103000c + 55,
+        >= 0x0103000e and <= 0x01030017 => packed - 0x0103000e + 73,
+        _ => packed
+    };
+
+    internal static int? ExtendedLayer(int packed) =>
+        packed is > 0x01020010 and < 0x01030000 or > 0x01030017 and < 0x01040000 ? packed : null;
+
+    internal static int ArtworkLayer(int legacy, string? token) =>
+        token?.StartsWith("MECHANICAL", StringComparison.OrdinalIgnoreCase) == true &&
+        int.TryParse(token.AsSpan(10), out var index) && index is > 16 and <= 65535 ? 0x01020000 + index : legacy;
 
     /// <summary>All copper layers, top to bottom.</summary>
     public IEnumerable<PcbStackupLayer> CopperLayers => Layers.Where(l => l.IsCopper);
@@ -131,12 +144,11 @@ public sealed class PcbStackup
         if (bp is null) return null;
 
         var raw = new List<PcbStackupLayer>();
-        for (int n = 1; ; n++)
+        for (int n = bp.ContainsKey("V9_STACK_LAYER0_NAME") ? 0 : 1; ; n++)
         {
             var prefix = $"V9_STACK_LAYER{n}_";
             if (!bp.TryGetValue(prefix + "NAME", out var name))
             {
-                if (n == 1) return null;     // no V9 stack at all
                 break;                        // reached the end of a contiguous stack
             }
 
@@ -145,6 +157,8 @@ public sealed class PcbStackup
             var dielType = Field("DIELTYPE");
             var dielHeight = Field("DIELHEIGHT");
 
+            int.TryParse(Field("LAYERID"), out int packed);
+            int id = DecodeLayerId(packed);
             PcbStackupLayerKind kind;
             double thickness;
             if (copthick is not null)
@@ -152,12 +166,12 @@ public sealed class PcbStackup
                 kind = PcbStackupLayerKind.Copper;
                 thickness = ParseLengthMm(copthick);
             }
-            else if (name.Contains("Overlay", StringComparison.OrdinalIgnoreCase))
+            else if (id is 33 or 34 || name.Contains("Overlay", StringComparison.OrdinalIgnoreCase))
             {
                 kind = PcbStackupLayerKind.Overlay;
                 thickness = 0;
             }
-            else if (name.Contains("Paste", StringComparison.OrdinalIgnoreCase))
+            else if (id is 35 or 36 || name.Contains("Paste", StringComparison.OrdinalIgnoreCase))
             {
                 kind = PcbStackupLayerKind.Paste;
                 thickness = 0;
@@ -180,8 +194,8 @@ public sealed class PcbStackup
                 ThicknessMm = thickness,
                 Material = Field("DIELMATERIAL"),
                 DielectricConstant = ParseDouble(Field("DIELCONST")),
-                LayerId = long.TryParse(Field("LAYERID"), out var lid) ? lid : 0,
-                Layer = MapNamedLayer(name, kind),
+                LayerId = packed,
+                Layer = packed != 0 ? id : MapNamedLayer(name, kind),
             });
         }
 

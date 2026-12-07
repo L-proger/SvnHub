@@ -64,6 +64,7 @@ export function boardCoating(renderer) {
         // Both passes use exactly the same buffers and world transform.
         proxy.matrixAutoUpdate = false;
         proxy.matrix = mesh.matrixWorld;
+        proxy.userData.pcbLayer = mesh.userData.pcbLayer;
         capture.add(proxy);
 
         material.forceSinglePass = true;
@@ -200,6 +201,10 @@ export function boardCoating(renderer) {
         output.dispose();
         for (const proxy of capture.children) proxy.material.dispose();
     }
-    return { addFilm, applyToReceiver, render, releaseBuffers, dispose,
+    function setLayers(hidden) {
+        for (const proxy of capture.children) proxy.visible = !hidden.has(proxy.userData.pcbLayer);
+        lastProjection.elements.fill(0);
+    }
+    return { addFilm, applyToReceiver, render, releaseBuffers, dispose, setLayers,
         textures: [target.texture, target.depthTexture, linear.texture] };
 }

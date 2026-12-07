@@ -132,6 +132,11 @@ public sealed class PcbPad : IPcbPad
     /// </summary>
     public int Layer { get; set; }
 
+    /// <summary>Layer used for display when the legacy byte cannot represent an extended layer.</summary>
+    public int ArtworkLayer => ExtendedLayerId ?? Layer;
+    internal int? ExtendedLayerId { get; set; }
+
+
     /// <summary>
     /// Component index this pad belongs to (0xFFFF = free primitive, not in any component).
     /// Zero-based index into the document's component list.

@@ -21,6 +21,11 @@ public sealed class PcbTrack : IPcbTrack
     /// </summary>
     public int Layer { get; set; } = 1; // Top layer
 
+    /// <summary>Layer used for display when the legacy byte cannot represent an extended layer.</summary>
+    public int ArtworkLayer => ExtendedLayerId ?? Layer;
+    internal int? ExtendedLayerId { get; set; }
+
+
     /// <summary>
     /// Net name this track belongs to.
     /// </summary>

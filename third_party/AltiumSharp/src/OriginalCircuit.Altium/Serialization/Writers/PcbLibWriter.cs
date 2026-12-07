@@ -634,6 +634,7 @@ public sealed class PcbLibWriter
     /// </summary>
     internal static uint V7LayerId(int layer)
     {
+        if (PcbStackup.ExtendedLayer(layer) is int extended) return (uint)extended;
         if (layer == 32) return 0x0100FFFFu;                                      // bottom signal layer (sentinel)
         if (layer >= 1 && layer <= 31) return 0x01000000u + (uint)layer;          // signal (top/mid)
         if (layer >= 39 && layer <= 54) return 0x01010000u + (uint)(layer - 38);  // internal plane 1-16
@@ -670,7 +671,7 @@ public sealed class PcbLibWriter
             w.Write((short)0);                              // 45-46 subpoly index
             w.WriteCoord(arc.SolderMaskExpansion);          // 47-50 solder mask expansion
             w.Write((byte)0);                               // 51 paste mask expansion
-            w.Write(V7LayerId(arc.Layer));                  // 52-55 v7 layer id (derived from layer)
+            w.Write(V7LayerId(arc.ArtworkLayer));                  // 52-55 v7 layer id (derived from layer)
             w.Write((byte)arc.KeepoutRestrictions);         // 56 keepout restrictions
             w.Write(new byte[3]);                           // 57-59 reserved
         });
@@ -835,7 +836,7 @@ public sealed class PcbLibWriter
         ext[103 - PadExtendedStart] = pad.CachePasteMaskExpansionValid;
         ext[104 - PadExtendedStart] = pad.CacheSolderMaskExpansionValid;
         PutI16(110, (short)pad.JumperID);                                // 110-111
-        PutI32(114, unchecked((int)V7LayerId(pad.Layer)));               // 114-117 v7 layer id (derived)
+        PutI32(114, unchecked((int)V7LayerId(pad.ArtworkLayer)));               // 114-117 v7 layer id (derived)
         PutI32(121, pad.SolderMaskCache);                                // 121-124 solder-mask cache word (modeled)
         PutGuid(126, pad.IdentityGuid);                                  // 126-141 GUID-A (per-pad identity)
         PutGuid(142, pad.IdentityGuidB);                                 // 142-157 GUID-B (footprint/stack identity)
@@ -959,7 +960,7 @@ public sealed class PcbLibWriter
             w.Write((short)0);                              // 33-34 subpoly index
             w.WriteCoord(track.SolderMaskExpansion);        // 35-38 solder mask expansion
             w.Write((short)0);                              // 39-40 paste mask expansion
-            w.Write(V7LayerId(track.Layer));                // 41-44 v7 layer id (derived from layer)
+            w.Write(V7LayerId(track.ArtworkLayer));                // 41-44 v7 layer id (derived from layer)
             w.Write((byte)track.KeepoutRestrictions);       // 45 keepout restrictions
             w.Write(new byte[3]);                           // 46-48 reserved
         });
@@ -1031,7 +1032,7 @@ public sealed class PcbLibWriter
         PutDbl(27, text.Rotation);
         b[35] = (byte)(text.IsMirrored ? 1 : 0);
         PutI32(36, text.StrokeWidth.ToRaw());
-        if (b.Length >= 230) PutI32(226, unchecked((int)V7LayerId(text.Layer))); // 226-229 v7 layer id (derived)
+        if (b.Length >= 230) PutI32(226, unchecked((int)V7LayerId(text.ArtworkLayer))); // 226-229 v7 layer id (derived)
         b[40] = (byte)(text.IsComment ? 1 : 0);
         b[41] = (byte)(text.IsDesignator ? 1 : 0);
         b[42] = (byte)text.CharSet;
@@ -1085,7 +1086,7 @@ public sealed class PcbLibWriter
             // Extended tail (offsets 37-49)
             w.WriteCoord(fill.SolderMaskExpansion);         // 37-40 solder mask expansion
             w.Write((byte)0);                               // 41 paste mask expansion
-            w.Write(V7LayerId(fill.Layer));                 // 42-45 v7 layer id (derived from layer)
+            w.Write(V7LayerId(fill.ArtworkLayer));                 // 42-45 v7 layer id (derived from layer)
             w.Write((byte)fill.KeepoutRestrictions);        // 46 keepout restrictions
             w.Write(new byte[3]);                           // 47-49 reserved
         });
