@@ -77,15 +77,34 @@ internal sealed unsafe class SvnTransaction
     internal void Delete(string path) => Check(svn_fs_delete(root, Target(path), pool.Handle));
     internal void MakeDirectory(string path) => Check(svn_fs_make_dir(root, Target(path), pool.Handle));
 
-    internal void Move(string oldPath, string newPath)
+    internal void CopyDirectory(string path, long revision, string newPath)
     {
-        var source = Target(oldPath);
+        svn_fs_root_t* snapshot;
+        Check(svn_fs_revision_root(&snapshot, repository.Fs, RevisionValue(revision).number, pool.Handle));
+        var source = Target(path);
+        svn_node_kind_t kind;
+        Check(svn_fs_check_path(&kind, snapshot, source, pool.Handle));
+        if (kind != svn_node_kind_t.svn_node_dir)
+            throw new InvalidOperationException($"Source folder does not exist at r{revision}.");
+        Copy(snapshot, source, newPath);
+    }
+
+    private void Copy(svn_fs_root_t* snapshot, sbyte* source, string newPath)
+    {
         var destination = Target(newPath);
         svn_node_kind_t kind;
         Check(svn_fs_check_path(&kind, root, destination, pool.Handle));
-        if (kind != svn_node_kind_t.svn_node_none || newPath.StartsWith(oldPath + "/", StringComparison.Ordinal))
+        if (kind != svn_node_kind_t.svn_node_none)
+            throw new InvalidOperationException($"An entry already exists at {newPath}.");
+        Check(svn_fs_copy(snapshot, source, root, destination, pool.Handle));
+    }
+
+    internal void Move(string oldPath, string newPath)
+    {
+        if (newPath.StartsWith(oldPath + "/", StringComparison.Ordinal))
             throw new InvalidOperationException($"Invalid move destination: {newPath}");
-        Check(svn_fs_copy(repository.Root, source, root, destination, pool.Handle));
+        var source = Target(oldPath);
+        Copy(repository.Root, source, newPath);
         Check(svn_fs_delete(root, source, pool.Handle));
     }
 

@@ -6,6 +6,16 @@ namespace SvnHub.Infrastructure.System;
 
 public sealed class SvnRepositoryWriter : ISvnRepositoryWriter
 {
+    public Task CopyDirectoryAsync(string repoLocalPath, string source, long sourceRevision, string destination,
+        IReadOnlyDictionary<string, string> pinnedExternals, string message, string userName,
+        CancellationToken cancellationToken = default)
+        => Commit(repoLocalPath, userName, message, cancellationToken, txn =>
+        {
+            txn.CopyDirectory(source, sourceRevision, destination);
+            foreach (var (suffix, value) in pinnedExternals)
+                txn.Properties(destination + suffix, [SvnPropertyEdit.Set("svn:externals", value)]);
+        });
+
     private Task Commit(string repo, string? author, string message, CancellationToken ct, Action<SvnTransaction> edit)
     {
         SvnTransaction.Commit(repo, author, message, ct, edit, warning => Trace.TraceWarning(warning));

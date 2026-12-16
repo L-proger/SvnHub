@@ -1,0 +1,146 @@
+@page "/repos/{repoName}/branches"
+@model SvnHub.Web.Pages.Repos.BranchesModel
+@{
+    var nav = Model.Navigation;
+    var tags = Model.Tags;
+    var repoName = nav.RepoName;
+    var rev = nav.ViewRevision;
+    var type = tags ? "tag" : "branch";
+    var hasTrunk = nav.Catalog.Items.Any(i => i.IsTrunk);
+    ViewData["Title"] = $"{repoName} - Branches and tags";
+    string? ListUrl(int page) => Url.Page("/Repos/Branches", new { repoName, rev, tags, q = Model.Query, p = page });
+}
+
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(repoName, "/", rev, nav.Revision, Model.CanOpenSettings))
+@if (rev != null && rev != nav.Head)
+{
+    @await Html.PartialAsync("Shared/_RepositoryRevisionNotice", new RepositoryRevisionNoticeModel(repoName, nav.Revision, nav.Head))
+}
+@if (TempData["BranchNotice"] is string notice)
+{
+    <div class="alert alert-info mt-3">@notice</div>
+}
+<h1 class="visually-hidden">Branches and tags</h1>
+<div class="d-flex gap-2 flex-wrap align-items-center my-3">
+    <nav class="btn-group" aria-label="Branches and tags">
+        <a class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-2 @(!tags ? "active" : "")"
+           asp-page="/Repos/Branches" asp-route-repoName="@repoName" asp-route-rev="@rev" aria-current="@(!tags ? "page" : null)">
+            <span class="repo-ref-icon" aria-hidden="true"></span> Branches <span class="repo-section-count">@nav.BranchCount</span>
+        </a>
+        <a class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-2 @(tags ? "active" : "")"
+           asp-page="/Repos/Branches" asp-route-repoName="@repoName" asp-route-rev="@rev" asp-route-tags="true" aria-current="@(tags ? "page" : null)">
+            <span class="repo-ref-icon is-tag" aria-hidden="true"></span> Tags <span class="repo-section-count">@nav.TagCount</span>
+        </a>
+    </nav>
+    <form method="get" class="input-group input-group-sm flex-grow-1 w-auto" role="search">
+        @if (tags) { <input type="hidden" name="tags" value="true" /> }
+        @if (rev != null) { <input type="hidden" name="rev" value="@rev" /> }
+        <input type="search" class="form-control" name="q" value="@Model.Query" placeholder="@(tags ? "Find a tag…" : "Find a branch…")"
+               aria-label="Search by name" />
+        <button class="btn btn-outline-secondary">Search</button>
+    </form>
+    @if (tags ? nav.Catalog.CanCreateTag : nav.Catalog.CanCreateBranch)
+    {
+        <button type="button" class="btn btn-primary btn-sm" data-create="@type">+ New @type</button>
+    }
+</div>
+
+<div class="list-group sp-list">
+    @if (Model.Rows.Count == 0)
+    {
+        <div class="list-group-item text-center text-muted py-5">
+            @if (Model.Query.Length > 0)
+            {
+                <span>No matches.</span>
+                <a asp-page="/Repos/Branches" asp-route-repoName="@repoName" asp-route-rev="@rev" asp-route-tags="@tags">Clear search</a>
+            }
+            else
+            {
+                @(tags ? "No tags yet." : "No branches available.")
+            }
+        </div>
+    }
+    @foreach (var row in Model.Rows)
+    {
+        var item = row.Branch;
+        var actions = new List<RepositoryObjectActionModel>
+        {
+            new("Open", Href: Url.Page("/Repos/Tree", new { repoName, path = RepositoryPath.ToRouteValue(item.Path), rev }))
+        };
+        if (hasTrunk && !item.IsTrunk)
+        {
+            actions.Add(new("Compare with trunk", Href: Url.Page("/Repos/Compare", new
+            {
+                repoName, beforePath = "/trunk", beforeRev = nav.Revision, afterPath = item.Path, afterRev = nav.Revision, exactPaths = true
+            })));
+        }
+        if (item.CanCopy && nav.Catalog.CanCreateBranch)
+        {
+            actions.Add(new("Create branch from here…", CreateKind: "branch", CopySource: item.Path));
+        }
+        if (item.CanCopy && nav.Catalog.CanCreateTag)
+        {
+            actions.Add(new("Create tag from here…", CreateKind: "tag", CopySource: item.Path));
+        }
+        if (row.CheckoutUrl != null)
+        {
+            actions.Add(new("Copy SVN URL", CopyText: row.CheckoutUrl, CopyMessageTarget: "#branchCopyStatus"));
+        }
+        if (item.CanCopy)
+        {
+            actions.Add(new("Download ZIP", Href: Url.Page("/Repos/Archive", new { repoName, path = RepositoryPath.ToRouteValue(item.Path), rev })));
+        }
+        if (row.CanDelete)
+        {
+            actions.Add(new("-"));
+            actions.Add(new("Delete", ButtonClass: "btn-outline-danger", RequiresCommitMessage: true,
+                FormAction: Url.Page("/Repos/Tree", "DeleteEntry", new { repoName, path = RepositoryPath.ToRouteValue(RepositoryPath.GetParent(item.Path)) }),
+                HiddenFields: new Dictionary<string, string?> { ["targetPath"] = item.Path }));
+        }
+        <div class="list-group-item repo-ref-row d-flex gap-3 align-items-center py-3">
+            <span class="repo-ref-icon text-muted @(tags ? "is-tag" : "")" aria-hidden="true"></span>
+            <div class="flex-grow-1 sp-min-w-0">
+                <a class="fw-semibold text-decoration-none" asp-page="/Repos/Tree" asp-route-repoName="@repoName"
+                   asp-route-path="@RepositoryPath.ToRouteValue(item.Path)" asp-route-rev="@rev">@item.Name</a>
+                @if (item.IsTrunk) { <span class="badge text-bg-secondary ms-1">default</span> }
+                <div class="small text-muted">
+                    <a asp-page="/Repos/History" asp-route-repoName="@repoName" asp-route-path="@item.Path" asp-route-rev="@rev">r@(row.LastChanged)</a>
+                    · @row.Info.Author ·
+                    <time data-local-datetime data-relative="@SvnHub.Web.Pages.Repos.IndexModel.FormatUpdatedAgo(row.Info.Date, DateTimeOffset.UtcNow)"
+                          datetime="@row.Info.Date.UtcDateTime.ToString("O")">@row.Info.Date.UtcDateTime.ToString("yyyy-MM-dd HH:mm")</time>
+                    @if (row.Origin is { } origin)
+                    {
+                        <span> · Copied from
+                            <a asp-page="/Repos/Tree" asp-route-repoName="@repoName" asp-route-path="@RepositoryPath.ToRouteValue(origin.Path)"
+                               asp-route-rev="@origin.Revision">@(origin.Path + "@" + origin.Revision)</a>
+                        </span>
+                    }
+                </div>
+            </div>
+            @if (hasTrunk && !item.IsTrunk)
+            {
+                <a class="btn btn-sm btn-outline-secondary d-none d-md-block" asp-page="/Repos/Compare" asp-route-repoName="@repoName"
+                   asp-route-beforePath="/trunk" asp-route-beforeRev="@nav.Revision" asp-route-afterPath="@item.Path"
+                   asp-route-afterRev="@nav.Revision" asp-route-exactPaths="true">Compare with trunk</a>
+            }
+            @await Html.PartialAsync("Shared/_RepositoryObjectActions", new[] {
+                new RepositoryObjectActionModel("…", Items: actions, AccessibleLabel: $"Actions for {item.Name}")
+            })
+        </div>
+    }
+</div>
+<div id="branchCopyStatus" role="status" class="small text-muted mt-2"></div>
+@if (Model.Pages > 1)
+{
+    <nav class="d-flex justify-content-center align-items-center gap-2 my-3" aria-label="Pages">
+        @if (Model.CurrentPage > 1) { <a class="btn btn-sm btn-outline-secondary" href="@ListUrl(Model.CurrentPage - 1)">Previous</a> }
+        <span>@Model.CurrentPage / @Model.Pages</span>
+        @if (Model.CurrentPage < Model.Pages) { <a class="btn btn-sm btn-outline-secondary" href="@ListUrl(Model.CurrentPage + 1)">Next</a> }
+    </nav>
+}
+<partial name="Shared/_RepositoryBranchModal" model="nav" />
+<partial name="Shared/_RepositoryDeleteModal" model="true" />
+@section Scripts
+{
+    <script src="~/js/repository-delete.js" asp-append-version="true"></script>
+}

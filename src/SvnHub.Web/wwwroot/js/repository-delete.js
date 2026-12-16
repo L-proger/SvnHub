@@ -37,6 +37,8 @@
     modalForm.method = form.method || 'post';
     cloneHiddenFields(form);
     targetEl.textContent = getTarget(form);
+    const tagWarning = document.getElementById('deleteTagWarning');
+    if (tagWarning) tagWarning.hidden = !targetEl.textContent.startsWith('/tags/');
     messageInput.value = '';
     modal.show();
   });

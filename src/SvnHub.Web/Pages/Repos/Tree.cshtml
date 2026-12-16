@@ -90,6 +90,15 @@
 
 @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision, Model.Revision, Model.CanOpenSettings))
 
+@if (Model.Branches != null)
+{
+    <partial name="Shared/_RepositoryBranches" model="Model.Branches" />
+}
+@if (TempData["BranchNotice"] is string notice)
+{
+    <div class="alert alert-info mt-3">@notice</div>
+}
+
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
     @await Html.PartialAsync("Shared/_RepositoryRevisionNotice", new RepositoryRevisionNoticeModel(Model.RepoName, Model.Revision, Model.HeadRevision))
@@ -132,7 +141,7 @@ else
                 ActionsPrefixPartialName: Model.Revision > 0 ? "Shared/_RepositorySearchFields" : null))
 
             @await Html.PartialAsync("Shared/_RepositoryUploadModal", Model)
-            @await Html.PartialAsync("Shared/_RepositoryDeleteModal")
+            @await Html.PartialAsync("Shared/_RepositoryDeleteModal", Model.Branches != null)
 
             @if (Model.HasReadme)
             {

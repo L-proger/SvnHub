@@ -76,6 +76,11 @@
 
 @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, Model.ViewRevision, Model.Revision, Model.CanOpenSettings))
 
+@if (Model.Branches != null)
+{
+    <partial name="Shared/_RepositoryBranches" model="Model.Branches" />
+}
+
 @if (Model.ViewRevision is not null && Model.Revision != Model.HeadRevision)
 {
     @await Html.PartialAsync("Shared/_RepositoryRevisionNotice", new RepositoryRevisionNoticeModel(Model.RepoName, Model.Revision, Model.HeadRevision))
@@ -103,7 +108,7 @@ else
                 WrapBodyInCardBody: true,
                 CopyMessageElementId: "copyMsg",
                 Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, false, Model.ViewRevision)))
-            @await Html.PartialAsync("Shared/_RepositoryDeleteModal")
+            @await Html.PartialAsync("Shared/_RepositoryDeleteModal", Model.Branches != null)
 
             @if (Model.IsTruncated)
             {

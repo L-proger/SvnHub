@@ -2,6 +2,10 @@ namespace SvnHub.App.System;
 
 public interface ISvnRepositoryWriter
 {
+    Task CopyDirectoryAsync(string repoLocalPath, string source, long sourceRevision, string destination,
+        IReadOnlyDictionary<string, string> pinnedExternals, string message, string userName,
+        CancellationToken cancellationToken = default);
+
     Task DeleteAsync(
         string repoLocalPath,
         string path,

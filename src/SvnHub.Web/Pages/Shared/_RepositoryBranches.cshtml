@@ -1,0 +1,50 @@
+@model BranchNavigation
+@{
+    var current = Model.CurrentRoot;
+    var title = current?.Split('/').Last() ?? "Switch branch or tag";
+}
+<nav class="repo-branches mt-3 d-flex flex-wrap align-items-center gap-3" aria-label="Branches and tags">
+    <div class="dropdown mw-100" id="branchPicker" data-current="@current"
+         data-url="@Url.Page("/Repos/Branches", "Switch", new { repoName = Model.RepoName, from = Model.Path, rev = Model.ViewRevision })">
+        <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle d-flex gap-2 align-items-center"
+                data-bs-toggle="dropdown" aria-expanded="false" title="Switch branch or tag">
+            <span class="repo-ref-icon @(Model.IsTag ? "is-tag" : "")" aria-hidden="true"></span>
+            <span class="text-truncate">@title</span>
+        </button>
+        <div class="dropdown-menu shadow-sm">
+            <div class="px-2 pb-2">
+                <input type="search" class="form-control form-control-sm" placeholder="Find a branch or tag…"
+                       aria-label="Find a branch or tag" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="ref-options" role="group" aria-label="Available branches and tags"></div>
+            @if (Model.Catalog.CanCreateBranch || Model.Catalog.CanCreateTag)
+            {
+                <hr class="dropdown-divider" />
+                @if (Model.Catalog.CanCreateBranch)
+                {
+                    <button type="button" class="dropdown-item" data-create="branch" data-source="@current">+ Create branch…</button>
+                }
+                @if (Model.Catalog.CanCreateTag)
+                {
+                    <button type="button" class="dropdown-item" data-create="tag" data-source="@current">+ Create tag…</button>
+                }
+            }
+            <hr class="dropdown-divider" />
+            <a class="dropdown-item" asp-page="/Repos/Branches" asp-route-repoName="@Model.RepoName"
+               asp-route-tags="@(Model.IsTag ? "true" : null)" asp-route-rev="@Model.ViewRevision">View all branches and tags</a>
+        </div>
+    </div>
+    <a asp-page="/Repos/Branches" asp-route-repoName="@Model.RepoName" asp-route-rev="@Model.ViewRevision">
+        <span class="repo-ref-icon" aria-hidden="true"></span>
+        <strong>@Model.BranchCount</strong> @(Model.BranchCount == 1 ? "Branch" : "Branches")
+    </a>
+    <a asp-page="/Repos/Branches" asp-route-repoName="@Model.RepoName" asp-route-tags="true" asp-route-rev="@Model.ViewRevision">
+        <span class="repo-ref-icon is-tag" aria-hidden="true"></span>
+        <strong>@Model.TagCount</strong> @(Model.TagCount == 1 ? "Tag" : "Tags")
+    </a>
+</nav>
+@if (Model.IsTag)
+{
+    <partial name="Shared/_RepositoryTagWarning" />
+}
+<partial name="Shared/_RepositoryBranchModal" model="Model" />

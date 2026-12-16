@@ -69,6 +69,7 @@ public sealed class FileModel : PageModel
     public long HeadRevision { get; private set; }
     public long Revision { get; private set; }
     public long? ViewRevision { get; private set; }
+    public BranchNavigation? Branches { get; private set; }
     public IReadOnlyList<string> Labels { get; private set; } = [];
     public string Contents { get; private set; } = "";
     public bool IsTruncated { get; private set; }
@@ -155,20 +156,25 @@ public sealed class FileModel : PageModel
 
         Labels = RepositoryLabels.Normalize(repo.Labels);
 
-        if (_access.GetAccess(userId.Value, repo.Id, Path) < AccessLevel.Read)
+        var permissions = _access.CreateEvaluationContext(userId.Value);
+        if (permissions.GetAccess(repo.Id, Path) < AccessLevel.Read)
         {
             return Forbid();
         }
 
         CanOpenSettings = _management.CanAdminRepository(userId.Value, repo.Id);
-        CanWrite = _access.GetAccess(userId.Value, repo.Id, Path) >= AccessLevel.Write;
+        CanWrite = permissions.GetAccess(repo.Id, Path) >= AccessLevel.Write;
         ViewRevision = rev;
         await LoadIncomingSummaryAsync(repo.Id, userId.Value, cancellationToken);
 
         try
         {
-            HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
-            Revision = ResolveRevision(rev, HeadRevision);
+            using (var reader = _svnlook.OpenRevision(repo.LocalPath, rev, cancellationToken))
+            {
+                HeadRevision = reader.YoungestRevision;
+                Revision = ResolveRevision(rev, HeadRevision);
+                Branches = BranchNavigation.Load(reader, repo, permissions, Path, rev);
+            }
             CanEdit = CanWrite && rev is null;
             var maxPreviewBytes = _options.GetEffectiveMaxPreviewBytes();
             MaxPreviewSizeLabel = FormatByteSize(maxPreviewBytes);

@@ -104,6 +104,15 @@ public static class RepositoryAccessEvaluator
             return !ancestors.Contains(NormalizePath(path));
         }
 
+        public bool CanWriteSubtree(Guid repositoryId, string path)
+        {
+            if (GetAccess(repositoryId, path) < AccessLevel.Write) return false;
+            if (!_rulesByRepository.TryGetValue(repositoryId, out var rules)) return true;
+            var root = NormalizePath(path);
+            return !rules.Any(rule => rule.Value.Access < AccessLevel.Write &&
+                IsPathUnder(rule.Key, root) && GetAccess(repositoryId, rule.Key) < AccessLevel.Write);
+        }
+
         private static string ParentPath(string path)
         {
             var slash = path.LastIndexOf('/');

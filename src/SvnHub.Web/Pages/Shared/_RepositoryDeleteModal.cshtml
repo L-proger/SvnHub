@@ -1,3 +1,4 @@
+@model bool
 <div class="modal fade" id="deleteCommitModal" tabindex="-1" aria-labelledby="deleteCommitModalTitle" aria-hidden="true">
     <div class="modal-dialog">
         <form method="post" class="modal-content" id="deleteCommitForm">
@@ -8,6 +9,10 @@
             </div>
             <div class="modal-body">
                 <div class="alert alert-warning py-2">
+                    @if (Model)
+                    {
+                        <strong id="deleteTagWarning" hidden>This will change or remove a tag.</strong>
+                    }
                     This will create a new revision.
                 </div>
                 <div class="mb-3">

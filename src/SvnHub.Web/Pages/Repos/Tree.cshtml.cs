@@ -63,6 +63,7 @@ public sealed class TreeModel : PageModel
     public long HeadRevision { get; private set; }
     public long Revision { get; private set; }
     public long? ViewRevision { get; private set; }
+    public BranchNavigation? Branches { get; private set; }
     public IReadOnlyList<string> Labels { get; private set; } = [];
     public IReadOnlyList<SvnTreeEntry> Entries { get; private set; } = [];
     public IReadOnlyList<TreeRow> Rows { get; private set; } = [];
@@ -133,9 +134,10 @@ public sealed class TreeModel : PageModel
 
         try
         {
-            HeadRevision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
+            using var reader = _svnlook.OpenRevision(repo.LocalPath, rev, cancellationToken);
+            HeadRevision = reader.YoungestRevision;
             Revision = ResolveRevision(rev, HeadRevision);
-            var children = await _svnlook.ListTreeAsync(repo.LocalPath, Path, Revision, cancellationToken);
+            var children = reader.ListTree(Path, recursive: false, includeSizes: false);
             Entries = children.Where(e => permissions.GetAccess(repo.Id, e.Path) >= AccessLevel.Read).ToArray();
             if (defaultPath && Path == "/")
             {
@@ -152,7 +154,8 @@ public sealed class TreeModel : PageModel
 
             DirectoryCount = Entries.Count(e => e.IsDirectory);
             FileCount = Entries.Count(e => !e.IsDirectory);
-            var entryRows = LoadRows(repo.LocalPath, Entries, Revision, cancellationToken);
+            Branches = BranchNavigation.Load(reader, repo, permissions, Path, rev);
+            var entryRows = LoadRows(reader, Entries);
             var externalRows = await LoadExternalRowsAsync(repo, Revision, permissions, cancellationToken);
             ExternalCount = externalRows.Count;
             Rows = MergeRows(entryRows, externalRows);
@@ -337,18 +340,13 @@ public sealed class TreeModel : PageModel
         return normalizedPath == "/" ? "/trunk" : normalizedPath;
     }
 
-    private IReadOnlyList<TreeRow> LoadRows(
-        string repoLocalPath,
-        IReadOnlyList<SvnTreeEntry> entries,
-        long headRevision,
-        CancellationToken cancellationToken)
+    private static IReadOnlyList<TreeRow> LoadRows(ISvnRevisionReader reader, IReadOnlyList<SvnTreeEntry> entries)
     {
         if (entries.Count == 0)
         {
             return Array.Empty<TreeRow>();
         }
 
-        using var reader = _svnlook.OpenRevision(repoLocalPath, headRevision, cancellationToken);
         var metadata = new Dictionary<long, SvnRevisionInfo>();
         var now = DateTimeOffset.UtcNow;
         return entries.Select(entry =>

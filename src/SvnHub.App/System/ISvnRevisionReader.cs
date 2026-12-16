@@ -8,6 +8,7 @@ public interface ISvnRevisionReader : IDisposable
     long Revision { get; }
     long YoungestRevision { get; }
     SvnTreeEntry? GetEntry(string path);
+    SvnCopySource? CopySource(string path);
     string? PathAtRevision(string path, long revision);
     IReadOnlyList<SvnHistoryEntry> History(string path, int limit, Func<SvnHistoryEntry, HistoryDecision>? filter = null);
     long LastChangedRevision(string path);
@@ -21,6 +22,7 @@ public interface ISvnRevisionReader : IDisposable
 }
 
 public sealed record SvnRevisionInfo(DateTimeOffset Date, string Log, string Author);
+public sealed record SvnCopySource(string Path, long Revision);
 
 public enum HistoryDecision { Include, Skip, Stop }
 

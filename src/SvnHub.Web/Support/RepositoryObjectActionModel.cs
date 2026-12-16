@@ -14,7 +14,9 @@ public sealed record RepositoryObjectActionModel(
     IReadOnlyDictionary<string, string?>? HiddenFields = null,
     string? UploadOpenTarget = null,
     IReadOnlyList<RepositoryObjectActionModel>? Items = null,
-    string? AccessibleLabel = null)
+    string? AccessibleLabel = null,
+    string? CreateKind = null,
+    string? CopySource = null)
 {
     public bool IsDropdown => Items is { Count: > 0 };
     public bool IsForm => !string.IsNullOrWhiteSpace(FormAction);

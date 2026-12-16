@@ -1,0 +1,56 @@
+@model BranchNavigation
+<script id="branchData" type="application/json">@Json.Serialize(Model.Catalog.Items.Select(i => new { path = i.Path, canCopy = i.CanCopy }))</script>
+<script src="~/js/repository-branches.js" asp-append-version="true" defer></script>
+@if (Model.Catalog.CanCreateBranch || Model.Catalog.CanCreateTag)
+{
+    <div class="modal fade" id="branchModal" tabindex="-1" aria-labelledby="branchTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <form class="modal-content" method="post" asp-page="/Repos/Branches" asp-page-handler="Create" asp-route-repoName="@Model.RepoName">
+                <input type="hidden" name="kind" />
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5 d-flex gap-2 align-items-center" id="branchTitle">
+                        <span class="repo-ref-icon" aria-hidden="true"></span>
+                        <span data-action-title></span>
+                    </h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <label for="branchSource" class="form-label">Copy from</label>
+                    <select class="form-select mb-3" name="source" id="branchSource" required
+                            data-revision="@Model.ViewRevision"
+                            data-url="@Url.Page("/Repos/Branches", new { repoName = Model.RepoName, sourcesOnly = true })"></select>
+                    <fieldset class="mb-3">
+                        <legend class="form-label fs-6">Source revision</legend>
+                        <div class="d-flex align-items-center flex-wrap gap-3">
+                            <label><input class="form-check-input me-1" type="radio" name="mode" value="head"
+                                          checked="@(Model.ViewRevision == null)" /> HEAD (r@(Model.Head))</label>
+                            <label><input class="form-check-input me-1" type="radio" name="mode" value="specific"
+                                          checked="@(Model.ViewRevision != null)" /> Specific revision</label>
+                            <input class="form-control form-control-sm" style="width: 7rem" type="number" name="revision"
+                                   min="1" max="@Model.Head" value="@Model.Revision" aria-label="Revision number" required />
+                        </div>
+                    </fieldset>
+                    <label for="branchName" class="form-label" data-name-title></label>
+                    <input class="form-control" type="text" name="name" id="branchName" required autocomplete="off" spellcheck="false" />
+                    <div class="form-text mb-3 text-break">Destination <code data-destination></code></div>
+                    <label for="branchMessage" class="form-label">Commit message</label>
+                    <textarea class="form-control mb-3" name="message" id="branchMessage" rows="2" required></textarea>
+                    <div class="mb-3" data-tag-options hidden>
+                        <label><input class="form-check-input me-1" type="checkbox" name="pinExternals" value="true" checked />
+                            Pin floating svn:externals
+                        </label>
+                        <div class="form-text">Use the source revision here and current HEAD in other SvnHub repositories. Checks all folders before copying.</div>
+                    </div>
+                    <label><input class="form-check-input me-1" type="checkbox" name="switchToCopy" value="true" checked />
+                        <span data-switch-title></span>
+                    </label>
+                    <div class="alert alert-danger mt-3 mb-0" role="alert" hidden></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" data-action-title></button>
+                </div>
+            </form>
+        </div>
+    </div>
+}

@@ -17,6 +17,10 @@
                     </div>
                     <div class="modal-body">
                         <input type="hidden" name="mode" id="uploadMode" value="files" />
+                        @if (Model.Branches?.IsTag == true)
+                        {
+                            <partial name="Shared/_RepositoryTagWarning" />
+                        }
 
                         <div class="mb-2 text-muted small">
                             Target: <code>@Model.Path</code>

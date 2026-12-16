@@ -100,6 +100,21 @@ internal sealed unsafe partial class SvnRepository : ISvnRevisionReader
         };
     }
 
+    public SvnCopySource? CopySource(string path)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var scratch = new SvnPool(Pool);
+        svn_fs_root_t* copy;
+        sbyte* destination;
+        var normalized = RepositoryPath(path);
+        Check(svn_fs_closest_copy(&copy, &destination, Root, scratch.Utf8(normalized), scratch.Handle));
+        if (copy == null || Text(destination) != normalized) return null;
+        sbyte* source;
+        svn_opt_revision_value_t revision;
+        Check(svn_fs_copied_from(&revision.number, &source, copy, destination, scratch.Handle));
+        return source == null ? null : new(Text(source), revision.number);
+    }
+
     public string? PathAtRevision(string path, long revision)
     {
         using var scratch = new SvnPool(Pool);

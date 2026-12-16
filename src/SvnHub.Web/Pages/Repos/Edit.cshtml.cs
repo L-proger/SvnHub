@@ -43,6 +43,15 @@ public sealed class EditModel : PageModel
     public string Path { get; private set; } = "/";
     public string ParentPath { get; private set; } = "/";
     public long Revision { get; private set; }
+    public bool IsTag { get; private set; }
+
+    private void LoadHead(Repository repo, CancellationToken cancellationToken)
+    {
+        using var reader = _svnlook.OpenRevision(repo.LocalPath, null, cancellationToken);
+        Revision = reader.Revision;
+        IsTag = RepositoryBranches.RootOf(Path)?.StartsWith("/tags/", StringComparison.Ordinal) == true
+            && RepositoryBranches.IsStandard(reader);
+    }
     public string? Error { get; private set; }
     public bool IsBinary { get; private set; }
     public bool CanEditContents { get; private set; }
@@ -54,7 +63,7 @@ public sealed class EditModel : PageModel
     [BindProperty]
     public EditInput Input { get; set; } = new();
 
-    public async Task<IActionResult> OnGetNewAsync(
+    public IActionResult OnGetNew(
         string repoName,
         string? parentPath,
         bool isDirectory,
@@ -86,7 +95,7 @@ public sealed class EditModel : PageModel
 
         try
         {
-            Revision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
+            LoadHead(repo, cancellationToken);
         }
         catch
         {
@@ -148,7 +157,7 @@ public sealed class EditModel : PageModel
 
         try
         {
-            Revision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
+            LoadHead(repo, cancellationToken);
             IsNew = false;
             Input.IsNew = false;
             Input.ParentPath = ParentPath;
@@ -272,7 +281,7 @@ public sealed class EditModel : PageModel
 
             try
             {
-                Revision = await _svnlook.GetYoungestRevisionAsync(createRepo.LocalPath, cancellationToken);
+                LoadHead(createRepo, cancellationToken);
             }
             catch
             {
@@ -396,7 +405,7 @@ public sealed class EditModel : PageModel
 
         try
         {
-            Revision = await _svnlook.GetYoungestRevisionAsync(repo.LocalPath, cancellationToken);
+            LoadHead(repo, cancellationToken);
         }
         catch
         {

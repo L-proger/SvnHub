@@ -6,6 +6,11 @@
 
 @await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(Model.RepoName, Model.Path, null, Model.Revision, Model.CanOpenSettings))
 
+@if (Model.IsTag)
+{
+    <partial name="Shared/_RepositoryTagWarning" />
+}
+
 @if (!string.IsNullOrWhiteSpace(Model.FlashError))
 {
     <div class="alert alert-danger mt-3">@Model.FlashError</div>

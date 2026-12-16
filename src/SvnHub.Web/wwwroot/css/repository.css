@@ -83,6 +83,45 @@
   .repo-sections > :is(a, span) { gap: .25rem; padding-inline: .35rem; }
 }
 
+.repo-ref-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  background: currentColor;
+  mask: url("../icons/branch.svg") center / contain no-repeat;
+}
+
+.repo-ref-icon.is-tag {
+  mask-image: url("../lib/material-icons/icons/label.svg");
+}
+
+.repo-branches > a {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  color: var(--bs-secondary-color);
+  text-decoration: none;
+  font-size: .875rem;
+}
+
+.repo-branches > a strong { color: var(--bs-emphasis-color); }
+.repo-branches > a:hover { color: var(--sp-link-hover-color); }
+#branchPicker .dropdown-toggle { max-width: min(19rem, 100%); }
+#branchPicker .dropdown-menu { width: min(22rem, 92vw); }
+#branchPicker .ref-options {
+  max-height: min(40vh, 19rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--bs-border-color);
+}
+#branchPicker [aria-current] {
+  color: var(--sp-link-color);
+  font-weight: 600;
+  background: var(--sp-row-hover);
+}
+.repo-ref-row { overflow-wrap: anywhere; }
+.repo-ref-row .dropdown-menu { z-index: 1010; }
+
 .repo-view-nav {
   display: inline-flex;
   align-items: center;

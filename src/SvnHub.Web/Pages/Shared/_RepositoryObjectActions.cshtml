@@ -21,6 +21,10 @@
             <button type="button" class="@css" data-copy-text="@action.CopyText" data-copy-from="@action.CopyFrom"
                     data-copy-msg="@action.CopyMessageTarget">@action.Text</button>
         }
+        else if (action.CreateKind != null)
+        {
+            <button type="button" class="@css" data-create="@action.CreateKind" data-source="@action.CopySource">@action.Text</button>
+        }
         else if (action.IsUploadOpenButton)
         {
             <button type="button" class="@css" data-upload-open="@action.UploadOpenTarget">@action.Text</button>
