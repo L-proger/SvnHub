@@ -129,6 +129,29 @@ docker-compose up -d --build
 
 The container binds to `127.0.0.1:8080` by default.
 
+## Optional DNS for image builds
+
+If NuGet is unreachable during `dotnet publish`, you can use a separate
+[BuildKit builder](https://docs.docker.com/build/buildkit/toml-configuration/)
+for this build. From `deploy/docker`, create it once on the deployment host.
+The supplied `buildkitd.toml` uses `1.1.1.1`.
+
+```sh
+sudo docker buildx create --name svnhub-dns --driver docker-container \
+  --buildkitd-config ./buildkitd.toml
+```
+
+Select it only when needed with [BUILDX_BUILDER](https://docs.docker.com/build/building/variables/#buildx_builder).
+
+```sh
+sudo env BUILDX_BUILDER=svnhub-dns docker compose up -d --build
+```
+
+The resolver applies to Dockerfile `RUN` steps, including NuGet and APT.
+The running service and the default builder keep their DNS settings.
+Buildx copies the configuration at creation time. To try another resolver,
+create a new builder with a different name and the updated config.
+
 ## Browser preview limit
 
 `SVNHUB_MAX_PREVIEW_BYTES` controls the largest file SvnHub will read into the
