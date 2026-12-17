@@ -5,7 +5,13 @@
     var editing = Model.ServerId.HasValue;
 }
 
-<h1 class="mb-3">Jenkins</h1>
+<div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
+    <h1 class="mb-0">Jenkins</h1>
+    @if (editing)
+    {
+        <a class="btn btn-outline-primary" asp-page="/Admin/JenkinsLinks" asp-route-id="@Model.ServerId">Bulk link projects</a>
+    }
+</div>
 
 <div class="row g-4">
     <div class="col-lg-8">

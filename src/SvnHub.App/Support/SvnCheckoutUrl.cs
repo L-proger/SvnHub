@@ -4,7 +4,7 @@ namespace SvnHub.App.Support;
 
 public sealed class SvnRepositoryUrls(IEnumerable<string> baseUrls, string repository)
 {
-    private readonly string[] roots = baseUrls.Select(url => SvnCheckoutUrl.Build(url, repository, "/"))
+    internal IReadOnlyList<string> Roots { get; } = baseUrls.Select(url => SvnCheckoutUrl.Build(url, repository, "/"))
         .Select(url => Uri.TryCreate(url, UriKind.Absolute, out var root) ? root.AbsoluteUri : null)
         .OfType<string>().ToArray();
 
@@ -30,7 +30,7 @@ public sealed class SvnRepositoryUrls(IEnumerable<string> baseUrls, string repos
             uri.AbsolutePath.Contains("%5c", StringComparison.OrdinalIgnoreCase)) return null;
 
         // Uri normalizes the host, default port and dot segments. SVN paths are case-sensitive.
-        foreach (var root in roots)
+        foreach (var root in Roots)
         {
             if (uri.AbsoluteUri == root) return "/";
             if (uri.AbsoluteUri.StartsWith(root + "/", StringComparison.Ordinal))

@@ -8,7 +8,7 @@ namespace SvnHub.App.Services;
 public sealed record CiServer(Guid Id, string BaseUrl);
 public sealed record RepositoryCi(string Name, string? CheckoutUrl, IReadOnlyList<CiProject> Projects, IReadOnlyList<CiServer> Servers);
 
-public sealed class RepositoryCiService(IPortalStore store, SettingsService settings, JenkinsService jenkins)
+public sealed partial class RepositoryCiService(IPortalStore store, SettingsService settings, JenkinsService jenkins)
 {
     private const string Unavailable = "Repository, project or Jenkins connection unavailable.";
     private static readonly object LinkGate = new();

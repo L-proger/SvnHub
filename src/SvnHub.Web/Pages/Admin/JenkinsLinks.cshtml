@@ -1,0 +1,151 @@
+@page "/Admin/Jenkins/{id:guid}/links"
+@model SvnHub.Web.Pages.Admin.JenkinsLinksModel
+@using SvnHub.App.Services
+@using SvnHub.App.Support
+@{
+    ViewData["Title"] = "Bulk link projects";
+    var server = Model.Server;
+    var baseUri = new Uri(server.BaseUrl);
+    string Label(JenkinsLinkStatus status) => status == JenkinsLinkStatus.AlreadyLinked ? "Already linked" : status.ToString();
+}
+
+<a asp-page="/Admin/Jenkins" asp-route-id="@server.Id" class="small">← Jenkins connections</a>
+<h1 class="h3 mt-2 mb-1">Bulk link projects</h1>
+<p class="text-body-secondary text-break">@server.BaseUrl</p>
+<form method="post" asp-page-handler="Preview" class="card card-body mb-3" id="jenkins-preview">
+    <div class="d-flex align-items-end gap-2 flex-wrap">
+        <div class="flex-grow-1">
+            <label class="form-label" asp-for="Folder">Jenkins folder</label>
+            <input class="form-control" asp-for="Folder" placeholder="All folders" maxlength="2048"
+                   spellcheck="false" aria-describedby="folder-help" />
+        </div>
+        <button type="submit" class="btn btn-primary">
+            <span class="spinner-border spinner-border-sm me-1" aria-hidden="true" hidden></span>
+            @(Model.Report == null ? "Find matches" : "Scan again")
+        </button>
+    </div>
+    <div class="form-text" id="folder-help">Leave blank to search the entire server or enter a path such as Team/Hardware.
+        Includes subfolders. SvnHub matches SVN URLs and aliases. Linking leaves Jenkins unchanged and starts no builds.</div>
+</form>
+
+@if (Model.Error != null)
+{
+    <div class="alert alert-danger" role="alert">@Model.Error</div>
+}
+@if (Model.Report is { } report)
+{
+    var ready = report.Rows.Count(r => r.Status == JenkinsLinkStatus.Ready);
+    var linked = report.Rows.Count(r => r.Status == JenkinsLinkStatus.Linked);
+    var unavailable = report.Rows.Count(r => r.Status == JenkinsLinkStatus.Unavailable);
+    @if (Model.Applied)
+    {
+        <div class="alert @(linked == report.Rows.Count ? "alert-success" : "alert-warning")" role="status">
+            Projects linked <strong>@linked</strong> · Unchanged <strong>@(report.Rows.Count - linked)</strong>
+        </div>
+    }
+    else
+    {
+        <div class="mb-3" role="status">
+            <strong>@ready</strong> ready to link · @report.FolderCount folders checked · No links changed
+        </div>
+    }
+    @if (unavailable > 0)
+    {
+        <p class="text-warning-emphasis">Some projects or folders could not be checked. Filter by <strong>Unavailable</strong> for details.</p>
+    }
+    @if (report.Rows.Count == 0)
+    {
+        <div class="card card-body text-center text-body-secondary">No visible projects in this folder or its subfolders.</div>
+    }
+    else
+    {
+        <form method="post" asp-page-handler="Link" id="jenkins-links">
+            <input type="hidden" name="Folder" value="@Model.Folder" />
+            <div class="sticky-top bg-body py-2 d-flex gap-2 align-items-center flex-wrap">
+                <input id="link-search" type="search" class="form-control w-auto flex-grow-1" placeholder="Filter projects or repositories"
+                       aria-label="Filter projects or repositories" />
+                <select id="link-filter" class="form-select w-auto" aria-label="Filter by status">
+                    <option value="">All statuses (@report.Rows.Count)</option>
+                    @foreach (var group in report.Rows.GroupBy(r => r.Status))
+                    {
+                        <option value="@group.Key">@Label(group.Key) (@group.Count())</option>
+                    }
+                </select>
+                @if (ready > 0)
+                {
+                    <span class="small text-body-secondary" id="link-count" role="status"></span>
+                    <button class="btn btn-primary" type="submit">
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true" hidden></span>
+                        Link selected
+                    </button>
+                }
+            </div>
+            <div class="card">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                        <tr>
+                            @if (ready > 0)
+                            {
+                                <th class="ps-3"><input class="form-check-input" id="link-all" type="checkbox"
+                                    aria-label="Select all visible matches" title="Select all visible matches" /></th>
+                            }
+                            <th class="ps-3">Jenkins project</th>
+                            <th>SVN repository</th>
+                            <th class="pe-3">Status</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var row in report.Rows)
+                        {
+                            var color = row.Status switch
+                            {
+                                JenkinsLinkStatus.Ready => "primary", JenkinsLinkStatus.Linked => "success",
+                                JenkinsLinkStatus.Unavailable => "warning", _ => "secondary"
+                            };
+                            <tr data-status="@row.Status">
+                                @if (ready > 0)
+                                {
+                                    <td class="ps-3">
+                                        @if (row.Status == JenkinsLinkStatus.Ready)
+                                        {
+                                            <input class="form-check-input" type="checkbox" name="selected" value="@row.RepositoryId/@row.Project"
+                                                   aria-label="Link @row.Project to @row.RepositoryName" />
+                                        }
+                                    </td>
+                                }
+                                <td class="ps-3 text-break">
+                                    <a href="@JenkinsPath.Item(baseUri, row.Project.TrimEnd('/')).AbsoluteUri" target="_blank" rel="noopener">@row.Project ↗</a>
+                                </td>
+                                <td class="text-break">
+                                    @if (row.RepositoryName != null)
+                                    {
+                                        <a asp-page="/Repos/Ci" asp-route-repoName="@row.RepositoryName" target="_blank" rel="noopener">@row.RepositoryName</a>
+                                        @if (row.CheckoutPaths != null)
+                                        {
+                                            <div class="small text-body-secondary">@row.CheckoutPaths</div>
+                                        }
+                                    }
+                                    else { <span class="text-body-secondary">—</span> }
+                                </td>
+                                <td class="pe-3">
+                                    <span class="badge text-bg-@color">@Label(row.Status)</span>
+                                    @if (row.Detail != null)
+                                    {
+                                        <div class="small text-body-secondary text-break">@row.Detail</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                <div id="link-empty" class="card-body text-center text-body-secondary" hidden>No matching projects.</div>
+            </div>
+        </form>
+    }
+}
+
+@section Scripts {
+    <script src="~/js/jenkins-links.js" asp-append-version="true"></script>
+}

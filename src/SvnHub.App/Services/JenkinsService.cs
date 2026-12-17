@@ -12,7 +12,7 @@ public sealed class JenkinsService(IPortalStore store, IJenkinsTokenProtector to
 {
     private const string AccessDenied = "Only owners can manage Jenkins connections.";
 
-    private static bool IsOwner(PortalState state, Guid actorId) =>
+    internal static bool IsOwner(PortalState state, Guid actorId) =>
         state.Users.Any(u => u.Id == actorId && u.IsActive && u.Roles.HasFlag(PortalUserRoles.Owner));
 
     public IReadOnlyList<JenkinsConnection> List(Guid actorId)

@@ -376,6 +376,95 @@ public sealed class RepositoryCiTests : IDisposable
     }
 
     [Fact]
+    public async Task BulkLinkReadsEachFolderAndSvnConfigOnceAndRechecksOnlySelectedJobs()
+    {
+        var state = store.Read();
+        for (var i = 0; i < 1000; i++)
+            state.Repositories.Add(new(Guid.NewGuid(), $"Board{i}", LocalPath + i, DateTimeOffset.UtcNow, false));
+        store.Write(state);
+        options.SvnBaseUrlAliases.Add("https://alias.example/svn/");
+        const string folder = "com.cloudbees.hudson.plugins.folder.Folder";
+        handler.Read = uri =>
+        {
+            if (uri.AbsolutePath == "/context/api/json") return $$"""{"jobs":[{"_class":"{{folder}}","name":"Team"}]}""";
+            if (uri.AbsolutePath == "/context/job/Team/api/json") return $$"""
+                {"_class":"{{folder}}","jobs":[{"_class":"{{folder}}","name":"Boards"}]}
+                """;
+            if (uri.AbsolutePath.EndsWith("/Boards/api/json"))
+                return System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    _class = folder,
+                    jobs = Enumerable.Range(0, 100).Select(i => new { name = $"Job{i}",
+                        sources = new[] { new { source = new { _class = "jenkins.scm.impl.subversion.SubversionSCMSource" } } } })
+                });
+            Assert.EndsWith("/config.xml", uri.AbsolutePath);
+            var index = uri.Segments[^2].TrimEnd('/')[3..];
+            return ExampleConfig.Replace("https://old.example/Repo", $"https://alias.example/svn/Board{index}");
+        };
+
+        var preview = await ci.PreviewLinksAsync(owner, server, "", default);
+        Assert.True(preview.Success, preview.Error);
+        Assert.Equal(3, preview.Value!.FolderCount);
+        Assert.Equal(100, preview.Value.Rows.Count);
+        Assert.All(preview.Value.Rows, row =>
+        {
+            Assert.Equal(JenkinsLinkStatus.Ready, row.Status);
+            Assert.Equal(row.Project.Replace("Team/Boards/Job", "Board"), row.RepositoryName);
+        });
+        Assert.Equal(103, handler.Requests.Count);
+        Assert.All(handler.Requests, request => { Assert.StartsWith("GET ", request); Assert.DoesNotContain("lastBuild", request); });
+        Assert.All(store.Read().Repositories, r => Assert.Empty(r.CiProjects));
+
+        var selected = preview.Value.Rows.Take(40).ToDictionary(r => r.Project, r => r.RepositoryId!.Value);
+        handler.Requests.Clear();
+        var linked = await ci.LinkSelectedAsync(owner, server, selected, default);
+        Assert.All(linked.Value!.Rows, r => Assert.Equal(JenkinsLinkStatus.Linked, r.Status));
+        Assert.Equal(41, handler.Requests.Count);
+        Assert.All(handler.Requests, request => Assert.StartsWith("GET ", request));
+        var saved = new MultiFilePortalStore(options).Read();
+        Assert.Equal(40, saved.Repositories.Sum(r => r.CiProjects.Count));
+        Assert.Equal(40, saved.AuditEvents.Count(e => e.Action == "jenkins.link"));
+        var retry = await ci.LinkSelectedAsync(owner, server, selected, default);
+        Assert.All(retry.Value!.Rows, r => Assert.Equal(JenkinsLinkStatus.AlreadyLinked, r.Status));
+        Assert.Equal(40, store.Read().AuditEvents.Count(e => e.Action == "jenkins.link"));
+    }
+
+    [Fact]
+    public async Task BulkLinkRequiresOwnerAndDoesNotGuessOrTrustThePreview()
+    {
+        var state = store.Read();
+        state.Users[1] = state.Users[1] with { Roles = PortalUserRoles.RepoAdmin | PortalUserRoles.RepoCi };
+        state.Repositories.Add(new(Guid.NewGuid(), "Other", LocalPath + "Other", DateTimeOffset.UtcNow, false));
+        store.Write(state);
+        var selected = new Dictionary<string, Guid> { ["Team/Example"] = state.Repositories[0].Id };
+        Assert.NotNull(ci.Get(other, Repo));
+        Assert.False((await ci.PreviewLinksAsync(other, server, "", default)).Success);
+        Assert.False((await ci.LinkSelectedAsync(other, server, selected, default)).Success);
+        Assert.False((await ci.PreviewLinksAsync(owner, server, "../other", default)).Success);
+        Assert.Empty(handler.Requests);
+        handler.FolderResponse = """
+            {"_class":"com.cloudbees.hudson.plugins.folder.Folder","jobs":[
+             {"name":"Example","scm":{"_class":"hudson.scm.SubversionSCM","locations":[{"remote":"https://svn.example.test/svn/Example/trunk"}]}},
+             {"name":"Mixed","scm":{"_class":"hudson.scm.SubversionSCM","locations":[{"remote":"https://svn.example.test/svn/Example"},{"remote":"https://svn.example.test/svn/Other"}]}},
+             {"name":"Prefix","scm":{"_class":"hudson.scm.SubversionSCM","locations":[{"remote":"https://svn.example.test/svn/Example2/trunk"}]}},
+             {"name":"Git","scm":{"_class":"hudson.plugins.git.GitSCM"}},
+             {"name":"Empty","sources":[]},
+             {"name":"Restricted","_class":"org.jenkinsci.plugins.workflow.job.WorkflowJob"}]}
+            """;
+        var preview = await ci.PreviewLinksAsync(owner, server, "Team", default);
+        var ready = Assert.Single(preview.Value!.Rows, row => row.Status == JenkinsLinkStatus.Ready);
+        Assert.Equal("Team/Example", ready.Project);
+        Assert.Equal("/trunk", ready.CheckoutPaths);
+        Assert.Equal(4, preview.Value.Rows.Count(r => r.Status == JenkinsLinkStatus.Skipped));
+        Assert.Equal("Team/Restricted", Assert.Single(preview.Value.Rows, r => r.Status == JenkinsLinkStatus.Unavailable).Project);
+        handler.FolderResponse = handler.FolderResponse.Replace("/Example/trunk", "/Other/branches/dev");
+        var changed = await ci.LinkSelectedAsync(owner, server, selected, default);
+        Assert.Equal(JenkinsLinkStatus.Skipped, Assert.Single(changed.Value!.Rows).Status);
+        Assert.All(store.Read().Repositories, r => Assert.Empty(r.CiProjects));
+        Assert.All(handler.Requests, request => Assert.StartsWith("GET ", request));
+    }
+
+    [Fact]
     public async Task NavigationChecksTheActualSvnBranchWithoutRequestingArtifactsOrChanges()
     {
         handler.Template = ExampleConfig.Replace("https://old.example/Repo", pipeline.RepositoryUrl);
@@ -645,6 +734,7 @@ public sealed class RepositoryCiTests : IDisposable
 
     private sealed class Handler : HttpMessageHandler
     {
+        public Func<Uri, string>? Read { get; set; }
         public string? CredentialResponse { get; set; }
         public string? FolderResponse { get; set; }
         public string? JobResponse { get; set; }
@@ -661,6 +751,7 @@ public sealed class RepositoryCiTests : IDisposable
             var url = request.RequestUri!;
             Assert.StartsWith(Base, url.AbsoluteUri);
             lock (Requests) Requests.Add($"{request.Method} {url.AbsoluteUri}");
+            if (Read != null) return new(HttpStatusCode.OK) { Content = new StringContent(Read(url)) };
             if (url.AbsolutePath.EndsWith("/fillCredentialsIdItems"))
                 return CredentialResponse == null ? new(HttpStatusCode.Forbidden) :
                     new(HttpStatusCode.OK) { Content = new StringContent(CredentialResponse) };

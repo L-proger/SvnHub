@@ -10,6 +10,7 @@ public interface IJenkinsClient
 public interface IJenkinsApi
 {
     Task<OperationResult<string>> TestAsync(CancellationToken cancellationToken);
+    Task<OperationResult<JenkinsSvnFolder>> GetSvnFolderAsync(string folder, IReadOnlySet<string>? selected, CancellationToken cancellationToken);
     Task<OperationResult<JenkinsFolder>> GetFolderAsync(string folder, JenkinsFolderMode mode, SvnRepositoryUrls repository, CancellationToken cancellationToken);
     Task<OperationResult<JenkinsCredential[]>> GetSvnCredentialsAsync(string context, string repositoryUrl, CancellationToken cancellationToken);
     Task<OperationResult<JenkinsTemplate>> GetTemplateAsync(string fullName, CancellationToken cancellationToken, bool configureExisting = false);
@@ -20,6 +21,8 @@ public interface IJenkinsApi
 }
 
 public enum JenkinsFolderMode { Link, Copy, Destination, Setup }
+public sealed record JenkinsSvnFolder(string[] Folders, JenkinsSvnJob[] Jobs);
+public sealed record JenkinsSvnJob(string FullName, string?[] Sources, string? Error);
 public sealed record JenkinsFolder(string[] Folders, string[] Projects, string[]? MissingPlugins, bool HasUnreadableProjects = false)
 {
     public string[] EmptyPipelines { get; init; } = [];

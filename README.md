@@ -96,6 +96,14 @@ SvnHub owners can add and manage servers under **Administration → Jenkins**. E
 
 SvnHub protects each token with ASP.NET Core Data Protection. Restrict access to the data directory and back up `config.json` and `data-protection-keys/` together. If you lose the keys, enter new tokens for the saved connections.
 
+### Bulk link existing Jenkins projects
+
+Owners can select a saved server under **Administration → Jenkins → Bulk link projects**. Choose **Find matches** to search all visible folders, or enter a folder path such as `Team/Hardware` to include just that subtree. SvnHub reads the folder listings and SVN configurations without requesting build history or traversing individual jobs inside Multibranch projects.
+
+Review the repository and checkout paths for each match. All configured SVN sources must resolve to the same available repository using the SVN base URL or a configured alias. If Jenkins uses a different hostname, check the aliases in **Server settings**. Projects with unknown sources, ambiguous matches, existing links or inaccessible configurations cannot be selected.
+
+Filter the results and use the header checkbox to select visible matches. Selections survive filter changes. **Link selected** rechecks the selected sources, skips changed repository matches and records the new links in SvnHub. It makes no changes in Jenkins and starts no builds. Individual links can be removed on the repository's **CI** tab.
+
 ### Repository CI
 
 SvnHub Owners can delegate the **CI** tab under **Administration → Users → Administrative roles**. Grant `repo.ci` to a trusted user to manage CI in repositories they administer. Direct, group and inherited repository admin grants apply as for `repo.hooks`. Owners retain access to all repositories. Only Owners can grant or revoke `repo.ci` and manage Jenkins connections and API tokens.

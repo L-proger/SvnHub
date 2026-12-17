@@ -46,22 +46,50 @@ internal sealed class JenkinsApi(HttpClient http, Uri baseUrl, string userName, 
     private const string BranchSources = "sources[source[_class]]";
     private const string SourceFields = BranchSources + ",scm[locations[remote]]";
 
+    private Task<OperationResult<Item[]>> ReadItemsAsync(string folder, string fields, CancellationToken ct) =>
+        GetAsync<Item, Item[]>(JenkinsPath.Item(baseUrl, folder), $"api/json?tree=jobs[{fields}]", (parent, _) =>
+        {
+            if (folder.Length > 0 && parent.Class != FolderClass)
+                return OperationResult<Item[]>.Fail("Choose a regular Jenkins folder.");
+            return OperationResult<Item[]>.Ok(parent.Jobs ?? throw new JsonException());
+        }, ct);
+
+    private async Task<JenkinsSvnJob[]> ReadSourcesAsync(string folder, Item[] jobs, CancellationToken ct)
+    {
+        var results = new JenkinsSvnJob[jobs.Length];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct };
+        await Parallel.ForEachAsync(Enumerable.Range(0, jobs.Length), options, async (i, token) =>
+        {
+            var name = JenkinsPath.Child(folder, jobs[i].Name);
+            var result = await SourceUrlsAsync(name, jobs[i], token);
+            results[i] = new(name, result.Value ?? [], result.Error);
+        });
+        return results;
+    }
+
+    public async Task<OperationResult<JenkinsSvnFolder>> GetSvnFolderAsync(string folder, IReadOnlySet<string>? selected,
+        CancellationToken cancellationToken)
+    {
+        var items = await ReadItemsAsync(folder, "name," + SourceFields, cancellationToken);
+        if (items.Value == null) return OperationResult<JenkinsSvnFolder>.Fail(items.Error!);
+        var valid = items.Value.Where(i => JenkinsPath.IsName(i.Name) && JenkinsPath.IsProject(JenkinsPath.Child(folder, i.Name)));
+        // Multibranch projects are jobs. Walking their children would link individual branches a second time.
+        var folders = valid.Where(i => i.Class == FolderClass).Select(i => JenkinsPath.Child(folder, i.Name)).ToArray();
+        var jobs = valid.Where(i => i.Class != FolderClass && (selected == null || selected.Contains(JenkinsPath.Child(folder, i.Name))));
+        var sources = await ReadSourcesAsync(folder, jobs.ToArray(), cancellationToken);
+        return OperationResult<JenkinsSvnFolder>.Ok(new(folders, sources));
+    }
+
     public async Task<OperationResult<JenkinsFolder>> GetFolderAsync(string folder, JenkinsFolderMode mode,
         SvnRepositoryUrls repository, CancellationToken cancellationToken)
     {
-        var parentUrl = JenkinsPath.Item(baseUrl, folder);
         var fields = mode switch
         {
             JenkinsFolderMode.Link or JenkinsFolderMode.Setup => "name," + SourceFields + ",jobs[name]{0,1}",
             JenkinsFolderMode.Copy => "name," + BranchSources,
             _ => "name"
         };
-        var contents = await GetAsync<Item, Item[]>(parentUrl, $"api/json?tree=jobs[{fields}]", (parent, _) =>
-        {
-            if (folder.Length > 0 && parent.Class != FolderClass)
-                return OperationResult<Item[]>.Fail("Choose a regular Jenkins folder.");
-            return OperationResult<Item[]>.Ok(parent.Jobs ?? throw new JsonException());
-        }, cancellationToken);
+        var contents = await ReadItemsAsync(folder, fields, cancellationToken);
         if (contents.Value == null) return OperationResult<JenkinsFolder>.Fail(contents.Error!);
 
         var items = contents.Value.Where(j => JenkinsPath.IsName(j.Name)).OrderBy(j => j.Name, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -70,14 +98,9 @@ internal sealed class JenkinsApi(HttpClient http, Uri baseUrl, string userName, 
         var empty = jobs.Where(j => j is { Sources.Length: 0, Jobs.Length: 0, Scm: null }).Select(j => j.Name).ToArray();
         if (mode == JenkinsFolderMode.Link)
         {
-            var matches = new OperationResult<string[]>[jobs.Length];
-            var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken };
-            await Parallel.ForEachAsync(Enumerable.Range(0, jobs.Length), options, async (i, ct) =>
-            {
-                matches[i] = await SourcePathsAsync(JenkinsPath.Child(folder, jobs[i].Name), jobs[i], repository, ct);
-            });
-            var projects = jobs.Where((_, i) => matches[i].Value is { Length: > 0 }).Select(j => j.Name).ToArray();
-            return OperationResult<JenkinsFolder>.Ok(new(folders, projects, null, matches.Any(m => !m.Success)) { EmptyPipelines = empty });
+            var sources = await ReadSourcesAsync(folder, jobs, cancellationToken);
+            var projects = jobs.Where((_, i) => repository.MatchPaths(sources[i].Sources).Length > 0).Select(j => j.Name).ToArray();
+            return OperationResult<JenkinsFolder>.Ok(new(folders, projects, null, sources.Any(m => m.Error != null)) { EmptyPipelines = empty });
         }
         if (mode == JenkinsFolderMode.Copy)
         {
@@ -115,16 +138,16 @@ internal sealed class JenkinsApi(HttpClient http, Uri baseUrl, string userName, 
         }, cancellationToken);
     }
 
-    private Task<OperationResult<string[]>> SourcePathsAsync(string name, Item item, SvnRepositoryUrls repository, CancellationToken ct)
+    private Task<OperationResult<string?[]>> SourceUrlsAsync(string name, Item item, CancellationToken ct)
     {
         // Freestyle exports its URLs directly. Pipeline and Multibranch require the actual SCM configuration.
         if (item.Scm is { } scm)
-            return Task.FromResult(OperationResult<string[]>.Ok(item.Sources == null && scm.Class == JenkinsProjectXml.SubversionScm &&
-                scm.Locations is { } locations ? repository.MatchPaths(locations.Select(l => l.Remote)) : []));
+            return Task.FromResult(OperationResult<string?[]>.Ok(item.Sources == null && scm.Class == JenkinsProjectXml.SubversionScm &&
+                scm.Locations is { } locations ? locations.Select(l => l.Remote).ToArray() : []));
         if (item.Sources is { } sources && (sources.Length == 0 || sources.Any(s => s.Source?.Class != JenkinsProjectXml.Subversion)))
-            return Task.FromResult(OperationResult<string[]>.Ok([]));
-        if (item.Class == FolderClass) return Task.FromResult(OperationResult<string[]>.Ok([]));
-        return ReadConfigAsync(name, bytes => JenkinsProjectXml.SourcePaths(bytes, item.Sources != null, repository), ct);
+            return Task.FromResult(OperationResult<string?[]>.Ok([]));
+        if (item.Class == FolderClass) return Task.FromResult(OperationResult<string?[]>.Ok([]));
+        return ReadConfigAsync(name, bytes => JenkinsProjectXml.SourceUrls(bytes, item.Sources != null), ct);
     }
 
     private Task<OperationResult<T>> ReadConfigAsync<T>(string fullName, Func<byte[], OperationResult<T>> read, CancellationToken ct)
@@ -197,8 +220,9 @@ internal sealed class JenkinsApi(HttpClient http, Uri baseUrl, string userName, 
         return GetAsync<Item, CiBuilds>(project, $"api/json?tree=buildable,{SourceFields},{fields},jobs[name,{fields}]",
             async (data, _) =>
             {
-                var match = await SourcePathsAsync(fullName, data, repository, cancellationToken);
-                if (match.Value is not { Length: > 0 } paths)
+                var match = await SourceUrlsAsync(fullName, data, cancellationToken);
+                var paths = repository.MatchPaths(match.Value ?? []);
+                if (paths.Length == 0)
                     return OperationResult<CiBuilds>.Fail(match.Error ?? "The Jenkins project's SVN source does not match this repository.");
                 // With several distinct sources the job name alone cannot identify the checkout.
                 var source = paths.Length == 1 ? paths[0] : null;

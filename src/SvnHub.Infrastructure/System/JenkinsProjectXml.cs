@@ -31,7 +31,7 @@ internal sealed class JenkinsProjectXml(XElement project, XElement source, strin
         return XElement.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
-    public static OperationResult<string[]> SourcePaths(byte[] config, bool multibranch, SvnRepositoryUrls repository)
+    public static OperationResult<string?[]> SourceUrls(byte[] config, bool multibranch)
     {
         var root = Parse(config);
         IEnumerable<string?> urls;
@@ -47,11 +47,11 @@ internal sealed class JenkinsProjectXml(XElement project, XElement source, strin
             // Pipeline from SCM stores the checkout in its definition. Never infer it from script text.
             var scms = root.Elements("definition").Elements("scm").Concat(root.Elements("scm"));
             if (scms.ToArray() is not [{ } scm] || (string?)scm.Attribute("class") != SubversionScm)
-                return OperationResult<string[]>.Ok([]);
+                return OperationResult<string?[]>.Ok([]);
             urls = scm.Elements("locations").Elements().Select(location =>
                 location.Elements("remote").ToArray() is [{ } remote] ? remote.Value : null);
         }
-        return OperationResult<string[]>.Ok(repository.MatchPaths(urls));
+        return OperationResult<string?[]>.Ok(urls.ToArray());
     }
 
     public static OperationResult<JenkinsProjectXml> Read(byte[] config, bool configureExisting)
