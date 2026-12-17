@@ -43,9 +43,17 @@
 
 .repo-sections > ::before {
   content: "";
+  background-color: currentColor;
+}
+
+.repo-sections > ::before,
+.repo-ci-status {
   width: 1.05rem;
   height: 1.05rem;
-  background-color: currentColor;
+}
+
+.repo-sections > ::before,
+.repo-ci-status[data-state="Success"] {
   mask: var(--section-icon) center / contain no-repeat;
 }
 
@@ -62,7 +70,8 @@
 }
 
 .repo-section-files { --section-icon: url("../lib/material-icons/icons/folder.svg"); }
-.repo-section-issues { --section-icon: url("../lib/material-icons/icons/todo.svg"); }
+.repo-section-issues,
+.repo-ci-status[data-state="Success"] { --section-icon: url("../lib/material-icons/icons/todo.svg"); }
 .repo-section-ci { --section-icon: url("../lib/material-icons/icons/pipeline.svg"); }
 .repo-section-externals { --section-icon: url("../lib/material-icons/icons/routing.svg"); }
 .repo-section-settings {
@@ -82,8 +91,6 @@
 .repo-ci-status {
   display: inline-grid;
   place-items: center;
-  width: 1.05rem;
-  height: 1.05rem;
   border-radius: 50%;
   background: var(--bs-secondary);
   color: white;
@@ -92,7 +99,6 @@
 
 .repo-ci-status::before { content: "–"; }
 .repo-ci-status[data-state="Success"] { background: var(--bs-success); }
-.repo-ci-status[data-state="Success"]::before { content: "✓"; }
 .repo-ci-status[data-state="Failure"] { background: var(--bs-danger); }
 .repo-ci-status[data-state="Failure"]::before { content: "×"; font-size: 1rem; }
 .repo-ci-status[data-state="Unstable"] { background: var(--bs-warning); color: #212529; }
@@ -106,6 +112,7 @@
   border: .16rem solid var(--sp-link-color);
   border-right-color: transparent;
 }
+.repo-ci-status[data-state="Success"]::before,
 .repo-ci-status[data-state="Running"]::before { content: none; }
 
 @media (prefers-reduced-motion: no-preference) {
