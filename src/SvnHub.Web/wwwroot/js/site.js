@@ -418,13 +418,16 @@
     initLocalDateTimes();
 
     async function initCiStatus(indicator) {
+        const link = indicator.closest('a');
         const url = indicator.dataset.statusUrl;
         try {
             let lines;
             if (url) {
                 const response = await fetch(url, { cache: 'no-store' });
                 if ([204, 403, 404].includes(response.status)) {
-                    indicator.remove();
+                    // Keep the repository tab when the last project was unlinked.
+                    if (link.classList.contains('repo-list-ci')) link.remove();
+                    else indicator.remove();
                     return;
                 }
                 if (!response.ok) throw new Error('CI status unavailable');
@@ -442,13 +445,45 @@
             indicator.dataset.state = 'Unknown';
             indicator.setAttribute('aria-label', 'CI status unavailable');
         }
-        const tab = indicator.closest('a');
-        tab.title = indicator.getAttribute('aria-label');
-        new bootstrap.Tooltip(tab, { placement: 'bottom', customClass: 'repo-ci-tooltip' });
+        link.title = indicator.getAttribute('aria-label');
+        const tooltip = new bootstrap.Tooltip(link, { placement: 'bottom', customClass: 'repo-ci-tooltip' });
+        if (link.matches(':hover, :focus-visible')) tooltip.show();
     }
 
-    const ciStatus = document.querySelector('.repo-ci-status');
+    function observeCiStatuses(indicators) {
+        const pending = new Set();
+        let active = 0;
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (entry.isIntersecting) pending.add(entry.target);
+                else pending.delete(entry.target);
+            }
+            loadVisible();
+        });
+
+        function loadVisible() {
+            if (document.hidden) return;
+            for (const indicator of pending) {
+                if (active >= 3) break;
+                // Until a slot opens, scrolling past an indicator drops it from the queue.
+                pending.delete(indicator);
+                observer.unobserve(indicator);
+                active++;
+                initCiStatus(indicator).finally(() => {
+                    active--;
+                    loadVisible();
+                });
+            }
+        }
+
+        document.addEventListener('visibilitychange', loadVisible);
+        indicators.forEach(indicator => observer.observe(indicator));
+    }
+
+    const ciStatus = document.querySelector('.repo-section-ci .repo-ci-status');
     if (ciStatus) initCiStatus(ciStatus);
+    const listStatuses = document.querySelectorAll('.repo-list-ci .repo-ci-status');
+    if (listStatuses.length) observeCiStatuses(listStatuses);
 
     const registrationForm = document.querySelector('[data-forget-repository-registrations]');
     if (registrationForm) {

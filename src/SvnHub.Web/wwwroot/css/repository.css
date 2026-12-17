@@ -329,6 +329,52 @@
   margin-top: 0.1rem;
 }
 
+.repo-summary,
+.repo-summary-body {
+  min-width: 0;
+}
+
+.repo-list-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .2rem .5rem;
+  overflow-wrap: anywhere;
+}
+
+.repo-list-ci {
+  --ci-color: var(--bs-secondary);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: .3rem;
+  padding: 0 .55rem 0 .35rem;
+  min-height: 1.5rem;
+  border: 1px solid color-mix(in srgb, var(--ci-color) 33%, var(--bs-border-color));
+  border-radius: 1rem;
+  background-color: color-mix(in srgb, var(--ci-color) 8%, transparent);
+  color: color-mix(in srgb, var(--ci-color) 48%, var(--bs-emphasis-color));
+  font-size: .75rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.repo-list-ci:has([data-state="Success"]) { --ci-color: var(--bs-success); }
+.repo-list-ci:has([data-state="Failure"]) { --ci-color: var(--bs-danger); }
+.repo-list-ci:has([data-state="Unstable"]) { --ci-color: var(--bs-warning); }
+.repo-list-ci:has([data-state="Running"]) { --ci-color: var(--sp-link-color); }
+
+.repo-list-ci .repo-ci-status[data-state="Success"] {
+  background: color-mix(in srgb, var(--ci-color) 80%, var(--bs-body-color));
+}
+
+.repo-list-ci:hover,
+.repo-list-ci:focus-visible {
+  color: var(--bs-emphasis-color);
+  background-color: color-mix(in srgb, var(--ci-color) 16%, transparent);
+  border-color: var(--ci-color);
+}
+
 .sp-file-icon {
   object-fit: contain;
 }

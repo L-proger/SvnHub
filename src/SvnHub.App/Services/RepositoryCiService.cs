@@ -22,6 +22,8 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
 {
     private const string Unavailable = "Repository, project or Jenkins connection unavailable.";
     private static readonly object LinkGate = new();
+    // Share the background status budget across pages and users. Interactive CI actions stay independent.
+    private static readonly SemaphoreSlim StatusSlots = new(4, 4);
 
     private static Repository? FindAvailable(PortalState state, string repoName) =>
         state.Repositories.FirstOrDefault(r => r.IsAvailable && r.Name.Equals(repoName, StringComparison.OrdinalIgnoreCase));
@@ -148,8 +150,22 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
                 : OperationResult<string>.Fail(message + " Project linked. Could not confirm the first scan. " + scan.Error);
         });
 
-    public Task<OperationResult<CiBuilds>> BuildsAsync(Guid actor, string repoName, Guid serverId, string name, CancellationToken ct,
+    public async Task<OperationResult<CiBuilds>> BuildsAsync(Guid actor, string repoName, Guid serverId, string name, CancellationToken ct,
         bool statusOnly = false)
+    {
+        if (statusOnly) await StatusSlots.WaitAsync(ct);
+        try
+        {
+            return await ReadBuildsAsync(actor, repoName, serverId, name, ct, statusOnly);
+        }
+        finally
+        {
+            if (statusOnly) StatusSlots.Release();
+        }
+    }
+
+    private Task<OperationResult<CiBuilds>> ReadBuildsAsync(Guid actor, string repoName, Guid serverId, string name,
+        CancellationToken ct, bool statusOnly)
     {
         var state = store.Read();
         var repo = FindAvailable(state, repoName);

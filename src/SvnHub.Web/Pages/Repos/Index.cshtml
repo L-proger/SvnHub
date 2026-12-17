@@ -5,6 +5,7 @@
 @using SvnHub.Domain
 @{
     ViewData["Title"] = "Repositories";
+    var hasCiRole = User?.IsInRole(PortalUserRoleExtensions.RepoCiClaim) == true;
 }
 
 <div class="d-flex align-items-center gap-3 flex-wrap">
@@ -232,11 +233,12 @@
         var repositoryIconHref = FileIcons.GetRepositoryIconHref();
         var labels = RepositoryLabels.Normalize(r.Labels);
         var canBrowse = Model.BrowseableRepositoryIds.Contains(r.Id);
-        var defaultPath = Model.OpenTrunkWhenAvailable ? "true" : null;
+        var showCi = r.CiProjects.Count > 0 && (canBrowse || hasCiRole && Model.ManageableRepositoryIds.Contains(r.Id));
+        var defaultPath = canBrowse && Model.OpenTrunkWhenAvailable ? "true" : null;
 
         <div class="list-group-item">
             <div class="d-flex align-items-start justify-content-between gap-3">
-                <div class="d-flex align-items-start gap-3">
+                <div class="repo-summary d-flex align-items-start gap-3">
                     @if (!string.IsNullOrWhiteSpace(repositoryIconHref))
                     {
                         <img class="sp-icon repo-icon sp-file-icon" src="@Url.Content(repositoryIconHref)" alt="" aria-hidden="true" />
@@ -247,25 +249,28 @@
                             <path d="M3.75 1A2.75 2.75 0 0 0 1 3.75v10.5c0 .414.336.75.75.75h10.5A2.75 2.75 0 0 0 15 12.25V2.75A1.75 1.75 0 0 0 13.25 1Zm0 1.5h9.5c.138 0 .25.112.25.25v9.5c0 .69-.56 1.25-1.25 1.25H2.5v-.25c0-.69.56-1.25 1.25-1.25h7.5a.75.75 0 0 0 .75-.75V4.75a.75.75 0 0 0-.75-.75h-7.5a1.25 1.25 0 1 1 0-2.5Zm0 4h6.75v4H3.75c-.45 0-.878.108-1.25.3V5.68c.373.204.8.32 1.25.32Z"/>
                         </svg>
                     }
-                    <div class="flex-grow-1">
-                        @if (canBrowse)
-                        {
-                            <a asp-page="/Repos/Tree"
+                    <div class="repo-summary-body">
+                        <div class="repo-list-title">
+                            <a asp-page="@(canBrowse ? "/Repos/Tree" : "/Repos/Settings")"
                                asp-route-repoName="@r.Name"
                                asp-route-defaultPath="@defaultPath"
                                class="repo-name link-primary link-offset-2 link-underline-opacity-0 link-underline-opacity-100-hover">
                                 @r.Name
                             </a>
-                        }
-                        else
-                        {
-                            <a asp-page="/Repos/Settings"
-                               asp-route-repoName="@r.Name"
-                               class="repo-name link-primary link-offset-2 link-underline-opacity-0 link-underline-opacity-100-hover">
-                                @r.Name
-                            </a>
-                            <span class="badge text-bg-secondary ms-2">settings only</span>
-                        }
+                            @if (showCi)
+                            {
+                                var statusUrl = Url.Page("/Repos/Ci", "Status", new { repoName = r.Name, root = "/trunk" });
+                                <a class="repo-list-ci" asp-page="/Repos/Ci" asp-route-repoName="@r.Name">
+                                    <span class="repo-ci-status" role="img" aria-label="Loading CI status"
+                                          data-state="Loading" data-status-url="@statusUrl"></span>
+                                    CI<span class="visually-hidden"> for @r.Name</span>
+                                </a>
+                            }
+                            @if (!canBrowse)
+                            {
+                                <span class="badge text-bg-secondary">settings only</span>
+                            }
+                        </div>
                         <div class="repo-updated text-muted small" title="@(updatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz"))">
                             @updatedLabel
                         </div>

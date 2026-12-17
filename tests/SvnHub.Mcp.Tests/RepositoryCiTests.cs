@@ -541,6 +541,36 @@ public sealed class RepositoryCiTests : IDisposable
     }
 
     [Fact]
+    public async Task BackgroundStatusesShareSlotsAcrossRequestsAndLeaveInteractiveBuildsAvailable()
+    {
+        Assert.True((await ci.CreateAsync(owner, Repo, server, pipeline, default)).Success);
+        var otherPage = new RepositoryCiService(store, new SettingsService(store, options, null!), connections);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Requests.Clear();
+        handler.StatusGate = gate.Task;
+        var active = Enumerable.Range(0, 4)
+            .Select(_ => ci.BuildsAsync(owner, Repo, server, pipeline.FullName, default, statusOnly: true))
+            .ToArray();
+        try
+        {
+            Assert.Equal(4, handler.Requests.Count);
+            using var cancellation = new CancellationTokenSource();
+            var queued = otherPage.BuildsAsync(owner, Repo, server, pipeline.FullName, cancellation.Token, statusOnly: true);
+            Assert.Equal(4, handler.Requests.Count);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+            Assert.True((await otherPage.BuildsAsync(owner, Repo, server, pipeline.FullName, default)
+                .WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        }
+        finally
+        {
+            gate.SetResult();
+        }
+        Assert.All(await Task.WhenAll(active), result => Assert.True(result.Success));
+        Assert.True((await otherPage.BuildsAsync(owner, Repo, server, pipeline.FullName, default, statusOnly: true)).Success);
+    }
+
+    [Fact]
     public async Task NavigationChecksTheActualSvnBranchWithoutRequestingArtifactsOrChanges()
     {
         handler.Template = ExampleConfig.Replace("https://old.example/Repo", pipeline.RepositoryUrl);
@@ -810,6 +840,7 @@ public sealed class RepositoryCiTests : IDisposable
 
     private sealed class Handler : HttpMessageHandler
     {
+        public Task? StatusGate { get; set; }
         public Func<Uri, string>? Read { get; set; }
         public string? CredentialResponse { get; set; }
         public string? FolderResponse { get; set; }
@@ -827,6 +858,8 @@ public sealed class RepositoryCiTests : IDisposable
             var url = request.RequestUri!;
             Assert.StartsWith(Base, url.AbsoluteUri);
             lock (Requests) Requests.Add($"{request.Method} {url.AbsoluteUri}");
+            if (StatusGate != null && url.Query.Contains("lastBuild") && !url.Query.Contains("artifacts"))
+                await StatusGate.WaitAsync(cancellationToken);
             if (Read != null) return new(HttpStatusCode.OK) { Content = new StringContent(Read(url)) };
             if (url.AbsolutePath.EndsWith("/fillCredentialsIdItems"))
                 return CredentialResponse == null ? new(HttpStatusCode.Forbidden) :
