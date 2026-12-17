@@ -1,0 +1,102 @@
+@page
+@model SvnHub.Web.Pages.Admin.JenkinsModel
+@{
+    ViewData["Title"] = "Jenkins";
+    var editing = Model.ServerId.HasValue;
+}
+
+<h1 class="mb-3">Jenkins</h1>
+
+<div class="row g-4">
+    <div class="col-lg-8">
+        @if (Model.Error != null)
+        {
+            <div id="jenkins-notice" class="alert alert-danger" role="alert">@Model.Error</div>
+        }
+        else if (Model.Success != null)
+        {
+            <div id="jenkins-notice" class="alert alert-success" role="status">@Model.Success</div>
+        }
+        <div class="card">
+            <div class="card-header">
+                <h2 class="h5 my-1">@(editing ? "Edit connection" : "New connection")</h2>
+            </div>
+            <form id="jenkins-connection" method="post" asp-page-handler="Save" class="card-body"
+                  data-test-url="@Url.Page("/Admin/Jenkins", "Test")" autocomplete="off">
+                <input type="hidden" asp-for="ServerId" />
+                <div class="mb-3">
+                    <label class="form-label" asp-for="BaseUrl">Jenkins URL</label>
+                    <input asp-for="BaseUrl" type="url" class="form-control" required maxlength="2048"
+                           placeholder="https://ci.example.com/jenkins/" spellcheck="false" aria-describedby="url-help http-warning" />
+                    <div class="form-text" id="url-help">Use the base URL that SvnHub can reach, including any path prefix.</div>
+                    <div class="alert alert-warning mt-2" id="http-warning" hidden>
+                        HTTP sends your API token without encryption. Use HTTPS whenever possible.
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" asp-for="UserName">Jenkins username</label>
+                    <input asp-for="UserName" class="form-control" required maxlength="256" spellcheck="false" />
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="apiToken">API token</label>
+                    <input type="password" class="form-control" name="apiToken" id="apiToken" maxlength="4096"
+                           required="@(!editing)" autocomplete="new-password" aria-describedby="token-help" />
+                    <div class="form-text" id="token-help">
+                        @(editing
+                            ? "Leave blank to keep the saved token. Enter a new token if you change the URL or username."
+                            : "In Jenkins, open your user profile, then Security → API Token → Add new Token.")
+                    </div>
+                </div>
+                <div id="jenkins-result" role="status" aria-live="polite" hidden></div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-outline-secondary" id="jenkins-test" type="button">
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true" hidden></span>Test connection
+                    </button>
+                    <button class="btn btn-primary" type="submit">@(editing ? "Save changes" : "Save connection")</button>
+                </div>
+            </form>
+        </div>
+        @if (editing)
+        {
+            <details class="mt-3">
+                <summary class="text-danger">Remove connection</summary>
+                <form method="post" asp-page-handler="Remove" class="mt-2">
+                    <input type="hidden" name="ServerId" value="@Model.ServerId" />
+                    <p class="mb-2">Remove the saved connection and token from SvnHub? Jenkins will be unchanged.</p>
+                    <button type="submit" class="btn btn-outline-danger btn-sm">Confirm removal</button>
+                </form>
+            </details>
+        }
+    </div>
+    <aside class="col-lg-4">
+        @if (Model.Servers.Count > 0)
+        {
+            <div class="d-flex align-items-center justify-content-between mb-2 gap-2">
+                <h2 class="h5 mb-0">Servers</h2>
+                <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Jenkins" asp-route-add="true">Add server</a>
+            </div>
+            <div class="list-group mb-4">
+                @foreach (var server in Model.Servers)
+                {
+                    var selected = server.Id == Model.ServerId;
+                    <a asp-page="/Admin/Jenkins" asp-route-id="@server.Id" aria-current="@(selected ? "page" : null)"
+                       class="list-group-item list-group-item-action text-break @(selected ? "bg-primary bg-opacity-10 border-primary" : "")">
+                        <div class="fw-semibold">@server.BaseUrl</div>
+                        <small>@server.UserName</small>
+                    </a>
+                }
+            </div>
+        }
+        <h2 class="h5">Connection test</h2>
+        <p class="text-body-secondary">
+            SvnHub verifies the Jenkins account and checks API access. The account needs <strong>Overall/Read</strong>.
+        </p>
+        <p class="text-body-secondary">Testing leaves the settings unchanged and never starts a build.</p>
+        <h2 class="h5">Repository CI</h2>
+        <p class="text-body-secondary">Use the repository <strong>CI</strong> tab to link a job or set up a Multibranch Pipeline. Grant read access to jobs and their configurations. Adding SVN to an empty project requires configure access. Creating a new project requires create access. Scanning requires build access.</p>
+    </aside>
+</div>
+
+@section Scripts {
+    <script src="~/js/jenkins.js" asp-append-version="true"></script>
+}

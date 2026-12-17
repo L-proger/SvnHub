@@ -68,6 +68,7 @@ public sealed class UsersCreateModel : PageModel
             if (Input.AdminUsers) roles |= PortalUserRoles.AdminUsers;
             if (Input.AdminSystem) roles |= PortalUserRoles.AdminSystem;
             if (Input.RepoHooks) roles |= PortalUserRoles.RepoHooks;
+            if (Input.RepoCi) roles |= PortalUserRoles.RepoCi;
         }
 
         var result = await _users.CreateUserAsync(actorId, Input.UserName, Input.Password, roles, cancellationToken);
@@ -108,6 +109,9 @@ public sealed class UsersCreateModel : PageModel
 
         [Display(Name = "repo.hooks")]
         public bool RepoHooks { get; set; }
+
+        [Display(Name = "repo.ci")]
+        public bool RepoCi { get; set; }
 
         [Display(Name = "admin.users")]
         public bool AdminUsers { get; set; }

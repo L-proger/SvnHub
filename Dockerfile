@@ -53,6 +53,7 @@ RUN sed -i -e 's/Listen 80/Listen 8080/' -e 's/^Listen 443$/#Listen 443/' /etc/a
 WORKDIR /app
 COPY --from=build /out/ /app/
 
+COPY deploy/docker/apache/svnhub-svn.conf /etc/apache2/svnhub-svn.conf
 COPY deploy/docker/apache/svnhub-container.conf /etc/apache2/sites-available/svnhub.conf
 RUN a2ensite svnhub
 

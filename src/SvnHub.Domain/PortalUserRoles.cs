@@ -13,6 +13,7 @@ public enum PortalUserRoles
     RepoCreate = 1 << 5,
     RepoRead = 1 << 6,
     RepoWrite = 1 << 7,
+    RepoCi = 1 << 8,
 
-    AllAdmin = RepoAdmin | AdminSystem | RepoHooks | AdminUsers | Owner | RepoCreate,
+    AllAdmin = RepoAdmin | AdminSystem | RepoHooks | RepoCi | AdminUsers | Owner | RepoCreate,
 }

@@ -1,0 +1,50 @@
+﻿{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "command": "dotnet",
+      "type": "process",
+      "args": [
+        "build",
+        "${workspaceFolder}/SvnHub.sln"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "shutdown-build-servers",
+      "command": "dotnet",
+      "type": "process",
+      "args": [
+        "build-server",
+        "shutdown"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "svnhub-dev: up",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile", "-File", "${workspaceFolder}/deploy/docker/dev.ps1",
+        "-SvnAddress", "${input:svnAddress}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "svnhub-dev: stop",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/deploy/docker/dev.ps1", "stop"],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "svnAddress",
+      "type": "promptString",
+      "description": "SVN listener IPv4 on this PC (use the LAN address for Jenkins)",
+      "default": "127.0.0.1"
+    }
+  ]
+}

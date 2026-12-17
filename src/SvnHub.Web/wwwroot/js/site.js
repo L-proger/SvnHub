@@ -417,6 +417,39 @@
     document.querySelectorAll('[data-label-editor]').forEach(initLabelEditor);
     initLocalDateTimes();
 
+    async function initCiStatus(indicator) {
+        const url = indicator.dataset.statusUrl;
+        try {
+            let lines;
+            if (url) {
+                const response = await fetch(url, { cache: 'no-store' });
+                if ([204, 403, 404].includes(response.status)) {
+                    indicator.remove();
+                    return;
+                }
+                if (!response.ok) throw new Error('CI status unavailable');
+                const status = await response.json();
+                indicator.dataset.state = status.state;
+                lines = status.lines;
+            } else {
+                lines = JSON.parse(indicator.dataset.statusLines);
+            }
+            const description = lines.map(({ text, scheduledAt }) =>
+                scheduledAt ? `${text} · ${formatLocalDateTime(new Date(scheduledAt))}` : text
+            ).join('\n');
+            indicator.setAttribute('aria-label', description);
+        } catch {
+            indicator.dataset.state = 'Unknown';
+            indicator.setAttribute('aria-label', 'CI status unavailable');
+        }
+        const tab = indicator.closest('a');
+        tab.title = indicator.getAttribute('aria-label');
+        new bootstrap.Tooltip(tab, { placement: 'bottom', customClass: 'repo-ci-tooltip' });
+    }
+
+    const ciStatus = document.querySelector('.repo-ci-status');
+    if (ciStatus) initCiStatus(ciStatus);
+
     const registrationForm = document.querySelector('[data-forget-repository-registrations]');
     if (registrationForm) {
         const selectAll = document.querySelector('[data-repository-registration-select-all]');

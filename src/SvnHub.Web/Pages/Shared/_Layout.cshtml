@@ -101,6 +101,7 @@
                                 @if (User.IsInRole("owner"))
                                 {
                                     <li><a class="dropdown-item" asp-page="/Admin/Groups">Groups</a></li>
+                                    <li><a class="dropdown-item" asp-page="/Admin/Jenkins">Jenkins</a></li>
                                 }
                                 @if (User.IsInRole("admin.system"))
                                 {

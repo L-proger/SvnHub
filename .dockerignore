@@ -5,6 +5,10 @@
 **/.vscode
 **/bin
 **/obj
-data
+**/data
+.tmp
+.agents
+.codex
+**/.env
 *.user
 *.suo

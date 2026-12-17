@@ -76,8 +76,12 @@
                         <input asp-for="Input.RepoHooks" class="form-check-input" />
                         <label asp-for="Input.RepoHooks" class="form-check-label"></label>
                     </div>
+                    <div class="form-check">
+                        <input asp-for="Input.RepoCi" class="form-check-input" aria-describedby="repo-ci-help" />
+                        <label asp-for="Input.RepoCi" class="form-check-label"></label>
+                    </div>
                 </div>
-                <div class="form-text">Only Owners can assign administrative roles and repo.hooks.</div>
+                <div class="form-text" id="repo-ci-help">Only Owners can assign these roles. With repo.ci, users can manage CI through shared Jenkins connections for repositories they administer.</div>
             }
         </div>
     </div>

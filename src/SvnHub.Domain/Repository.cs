@@ -13,6 +13,15 @@ public sealed record Repository(
 {
     public string? SvnUuid { get; init; }
 
+    public IReadOnlyList<CiProject> CiProjects { get; init; } = [];
+
+    // Read the former single link from repos.json. Only the collection is written.
+    [JsonInclude, JsonPropertyName("jenkinsProject")]
+    internal CiProject? LegacyProject
+    {
+        init { if (value != null) CiProjects = [value]; }
+    }
+
     [JsonConverter(typeof(JsonStringEnumConverter<RepositoryAvailability>))]
     public RepositoryAvailability Availability { get; init; } = RepositoryAvailability.Available;
 
@@ -33,3 +42,5 @@ public sealed record Repository(
 
     public bool IncludeInheritedManagementGrants { get; init; } = true;
 }
+
+public sealed record CiProject(Guid ServerId, string FullName, string? RepositoryUrl = null);

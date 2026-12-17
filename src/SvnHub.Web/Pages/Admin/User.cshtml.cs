@@ -96,6 +96,7 @@ public sealed class UserModel : PageModel
         SetRole(ref newRoles, PortalUserRoles.AdminUsers, RolesInput.AdminUsers, CanAssignAdministrativeRoles);
         SetRole(ref newRoles, PortalUserRoles.AdminSystem, RolesInput.AdminSystem, CanAssignAdministrativeRoles);
         SetRole(ref newRoles, PortalUserRoles.RepoHooks, RolesInput.RepoHooks, CanAssignAdministrativeRoles);
+        SetRole(ref newRoles, PortalUserRoles.RepoCi, RolesInput.RepoCi, CanAssignAdministrativeRoles);
 
         var result = await _users.ChangeRolesAsync(actorId, userId, newRoles, cancellationToken);
         if (!result.Success)
@@ -210,6 +211,7 @@ public sealed class UserModel : PageModel
                 RepoWrite = user.Roles.HasFlag(PortalUserRoles.RepoWrite),
                 AdminSystem = user.Roles.HasFlag(PortalUserRoles.AdminSystem),
                 RepoHooks = user.Roles.HasFlag(PortalUserRoles.RepoHooks),
+                RepoCi = user.Roles.HasFlag(PortalUserRoles.RepoCi),
             };
         }
 
@@ -275,6 +277,9 @@ public sealed class UserModel : PageModel
 
         [Display(Name = "repo.hooks")]
         public bool RepoHooks { get; set; }
+
+        [Display(Name = "repo.ci")]
+        public bool RepoCi { get; set; }
     }
 
     public sealed class PasswordInputModel

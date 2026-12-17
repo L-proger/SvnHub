@@ -6,7 +6,7 @@
     var parts = Model.Path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     var isRoot = parts.Length == 0 && Model.Section == RepositorySection.Files;
     var repositoryIcon = FileIcons.GetRepositoryIconHref();
-    var readableRoot = Access.GetReadableRepositoryRootId(User, Model.RepositoryName);
+    var (readableRoot, hasCiProjects) = Access.GetRepositoryNavigation(User, Model.RepositoryName);
     string? Current(RepositorySection section) => Model.Section == section ? "location" : null;
 }
 
@@ -82,12 +82,30 @@
                 <span class="repo-section-count">@openIssues<span class="visually-hidden"> open</span></span>
             }
         </a>
-        <a class="repo-section-externals" asp-page="/Repos/ExternalReferences" asp-route-repoName="@Model.RepositoryName"
-           aria-current="@Current(RepositorySection.ExternalReferences)">External references</a>
     }
     else if (Model.Section == RepositorySection.Files)
     {
         <span class="repo-section-files" aria-current="location">Files</span>
+    }
+    @if (Model.CanOpenSettings && User.IsInRole(SvnHub.Domain.PortalUserRoleExtensions.RepoCiClaim))
+    {
+        <a class="repo-section-ci" asp-page="/Repos/Ci" asp-route-repoName="@Model.RepositoryName"
+           aria-current="@Current(RepositorySection.Ci)">
+            CI
+            @if (hasCiProjects)
+            {
+                var root = SvnHub.App.Services.RepositoryBranches.RootOf(Model.Path) ?? "/trunk";
+                var url = Model.CiStatus == null ? Url.Page("/Repos/Ci", "Status", new { repoName = Model.RepositoryName, root }) : null;
+                <span class="repo-ci-status" role="img" aria-label="@(Model.CiStatus?.Description ?? "Loading CI status")"
+                      data-state="@(Model.CiStatus?.State ?? "Loading")" data-status-url="@url"
+                      data-status-lines="@(Model.CiStatus == null ? null : Json.Serialize(Model.CiStatus.Lines).ToString())"></span>
+            }
+        </a>
+    }
+    @if (readableRoot != null)
+    {
+        <a class="repo-section-externals" asp-page="/Repos/ExternalReferences" asp-route-repoName="@Model.RepositoryName"
+           aria-current="@Current(RepositorySection.ExternalReferences)">External references</a>
     }
     @if (Model.CanOpenSettings)
     {

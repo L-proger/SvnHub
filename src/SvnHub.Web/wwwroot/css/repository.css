@@ -63,6 +63,7 @@
 
 .repo-section-files { --section-icon: url("../lib/material-icons/icons/folder.svg"); }
 .repo-section-issues { --section-icon: url("../lib/material-icons/icons/todo.svg"); }
+.repo-section-ci { --section-icon: url("../lib/material-icons/icons/pipeline.svg"); }
 .repo-section-externals { --section-icon: url("../lib/material-icons/icons/routing.svg"); }
 .repo-section-settings {
   --section-icon: url("../lib/material-icons/icons/settings.svg");
@@ -76,6 +77,47 @@
   color: var(--bs-body-color);
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
+}
+
+.repo-ci-status {
+  display: inline-grid;
+  place-items: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: var(--bs-secondary);
+  color: white;
+  font: 700 .8rem/1 var(--bs-font-sans-serif);
+}
+
+.repo-ci-status::before { content: "–"; }
+.repo-ci-status[data-state="Success"] { background: var(--bs-success); }
+.repo-ci-status[data-state="Success"]::before { content: "✓"; }
+.repo-ci-status[data-state="Failure"] { background: var(--bs-danger); }
+.repo-ci-status[data-state="Failure"]::before { content: "×"; font-size: 1rem; }
+.repo-ci-status[data-state="Unstable"] { background: var(--bs-warning); color: #212529; }
+.repo-ci-status[data-state="Unstable"]::before { content: "!"; }
+.repo-ci-status[data-state="Unknown"]::before { content: "?"; }
+.repo-ci-status[data-state="Aborted"]::before { content: "■"; font-size: .55rem; }
+.repo-ci-status[data-state="Skipped"]::before { content: "»"; }
+.repo-ci-status[data-state="Loading"] { opacity: .3; }
+.repo-ci-status[data-state="Running"] {
+  background: none;
+  border: .16rem solid var(--sp-link-color);
+  border-right-color: transparent;
+}
+.repo-ci-status[data-state="Running"]::before { content: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .repo-ci-status[data-state="Running"] { animation: spinner-border .85s linear infinite; }
+}
+
+.repo-ci-tooltip { --bs-tooltip-opacity: 1; }
+.repo-ci-tooltip .tooltip-inner {
+  max-width: min(24rem, 90vw);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 @media (max-width: 575.98px) {

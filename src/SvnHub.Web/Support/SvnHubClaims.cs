@@ -33,6 +33,11 @@ public static class SvnHubClaims
             claims.Add(new Claim(ClaimTypes.Role, PortalUserRoleExtensions.RepoHooksClaim));
         }
 
+        if (user.Roles.HasEffectiveRole(PortalUserRoles.RepoCi))
+        {
+            claims.Add(new Claim(ClaimTypes.Role, PortalUserRoleExtensions.RepoCiClaim));
+        }
+
         if (user.Roles.HasEffectiveRole(PortalUserRoles.AdminUsers))
         {
             claims.Add(new Claim(ClaimTypes.Role, PortalUserRoleExtensions.AdminUsersClaim));

@@ -22,15 +22,16 @@ public sealed class AccessService
     public RepositoryAccessEvaluator.EvaluationContext CreateEvaluationContext(Guid userId) =>
         RepositoryAccessEvaluator.CreateContext(_store.Read(), userId);
 
-    public Guid? GetReadableRepositoryRootId(ClaimsPrincipal principal, string repositoryName)
+    public (Guid? ReadableRoot, bool HasCiProjects) GetRepositoryNavigation(ClaimsPrincipal principal, string repositoryName)
     {
-        if (GetUserIdFromClaimsPrincipal(principal) is not Guid userId) return null;
+        if (GetUserIdFromClaimsPrincipal(principal) is not Guid userId) return default;
         var state = _store.Read();
         var repository = state.Repositories.FirstOrDefault(r => r.IsAvailable &&
             string.Equals(r.Name, repositoryName, StringComparison.OrdinalIgnoreCase));
-        return repository is not null &&
-            RepositoryAccessEvaluator.GetAccess(state, userId, repository.Id, "/") >= AccessLevel.Read
-            ? repository.Id : null;
+        if (repository == null) return default;
+        var readable = RepositoryAccessEvaluator.GetAccess(state, userId, repository.Id, "/") >= AccessLevel.Read;
+        return (readable ? repository.Id : null, repository.CiProjects.Count > 0 &&
+            RepositoryManagementEvaluator.CanManageRepositoryCi(state, userId, repository.Id));
     }
 
     public static Guid? GetUserIdFromClaimsPrincipal(ClaimsPrincipal principal)

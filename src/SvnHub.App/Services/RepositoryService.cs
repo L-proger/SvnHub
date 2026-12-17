@@ -444,6 +444,7 @@ public sealed class RepositoryService
         var updated = repo with
         {
             IsArchived = true,
+            CiProjects = [],
             LocalPath = deletedPath,
             AvailabilityDetails = null,
             DetectedPath = null,

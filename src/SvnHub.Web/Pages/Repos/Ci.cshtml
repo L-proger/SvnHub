@@ -1,0 +1,153 @@
+@page "/repos/{repoName}/ci"
+@model SvnHub.Web.Pages.Repos.CiModel
+@using SvnHub.App.System
+@{
+    var repo = Model.Repository;
+    var repoName = repo.Name;
+    ViewData["Title"] = $"{repoName} - CI";
+    string? Overview() => Url.Page("/Repos/Ci", new { repoName });
+}
+
+@await Html.PartialAsync("Shared/_RepositoryBreadcrumb", new RepositoryBreadcrumbModel(repoName, "/", CanOpenSettings: true,
+    Section: RepositorySection.Ci, CiStatus: Model.Rows.Length > 0 ? RepositoryCiStatus.For("/trunk", Model.Rows) : null))
+
+<div class="d-flex flex-wrap align-items-center gap-2 mt-4 mb-3">
+    <h1 class="h4 me-auto mb-0">Continuous integration</h1>
+    @if (Model.Mode == null)
+    {
+        <a class="btn btn-sm btn-outline-secondary" href="@Overview()">Refresh</a>
+        <a class="btn btn-sm btn-primary" asp-page="/Repos/Ci" asp-route-repoName="@repoName" asp-route-mode="link">Add project</a>
+    }
+    else
+    {
+        @if (repo.Projects.Count > 0)
+        {
+            <a class="btn btn-sm btn-outline-secondary" href="@Overview()">Back to builds</a>
+        }
+        @if (Model.CanManageConnections)
+        {
+            <a class="btn btn-sm btn-link" asp-page="/Admin/Jenkins">Jenkins connections</a>
+        }
+    }
+</div>
+@if (Model.Notice != null)
+{
+    <div class="alert alert-success" role="status">@Model.Notice</div>
+}
+@if ((Model.Warning ?? Model.Error) is { } warning)
+{
+    <div class="alert alert-warning" role="alert">@warning</div>
+}
+
+@if (Model.Mode != null)
+{
+    <partial name="_CiSetup" model="Model" />
+}
+@foreach (var row in Model.Rows)
+{
+    var project = row.Project;
+    <section class="card mb-4">
+        <div class="card-header d-flex flex-wrap align-items-center gap-2 py-3">
+            <div class="me-auto text-break">
+                <h2 class="h5 mb-1">@project.FullName</h2>
+                <small class="text-body-secondary">@Model.Servers.FirstOrDefault(s => s.Id == project.ServerId)?.BaseUrl</small>
+            </div>
+            @if (row.Results is { IsMultibranch: true, CanScan: false })
+            {
+                <span class="badge text-bg-secondary">Scanning disabled</span>
+            }
+            @if (row.Url != null)
+            {
+                <a class="btn btn-sm btn-outline-secondary" href="@row.Url.AbsoluteUri" target="_blank" rel="noopener">Open in Jenkins ↗</a>
+            }
+            @if (row.Results?.CanScan == true)
+            {
+                <form method="post" asp-page-handler="Scan">
+                    <input type="hidden" name="serverId" value="@project.ServerId" />
+                    <input type="hidden" name="fullName" value="@project.FullName" />
+                    <button type="submit" class="btn btn-sm btn-outline-primary">Scan now</button>
+                </form>
+            }
+        </div>
+        @if (project.RepositoryUrl != null && project.RepositoryUrl != repo.CheckoutUrl)
+        {
+            <div class="alert alert-warning m-3">The SVN URL changed. Check the branch source in Jenkins.</div>
+        }
+        @if (row.Error != null)
+        {
+            <p class="m-3 text-warning-emphasis" role="alert">@row.Error</p>
+        }
+        else if (row.Results is { Builds.Count: > 0 } results)
+        {
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead>
+                    <tr><th class="ps-3">@(results.IsMultibranch ? "Branch" : "Job")</th><th>Revision</th><th>Latest build</th><th>Status</th><th>Artifacts</th></tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var build in results.Builds)
+                    {
+                        var color = build.Status switch
+                        {
+                            CiStatus.Success => "success", CiStatus.Failure => "danger", CiStatus.Unstable => "warning",
+                            CiStatus.Running => "primary", _ => "secondary"
+                        };
+                        <tr>
+                            <td class="ps-3">@build.Name</td>
+                            <td>
+                                @foreach (var revision in build.Revisions)
+                                {
+                                    <a class="d-block" asp-page="/Repos/Tree" asp-route-repoName="@repoName" asp-route-path=""
+                                       asp-route-rev="@revision.Revision" title="@revision.Module">r@(revision.Revision)</a>
+                                }
+                                @if (build.Revisions.Count == 0) { <span class="text-body-secondary">—</span> }
+                            </td>
+                            <td><a href="@build.Url.AbsoluteUri" target="_blank" rel="noopener">@(build.Number.HasValue ? $"#{build.Number}" : "Open job")</a></td>
+                            <td><span class="badge text-bg-@color">@(build.Number == null ? "No builds" : build.Status.ToString())</span></td>
+                            <td>
+                                @if (build.Artifacts is { } artifacts)
+                                {
+                                    <div class="d-flex flex-wrap column-gap-3 row-gap-1">
+                                        <a class="text-nowrap" href="@artifacts.ZipUrl.AbsoluteUri">Download ZIP</a>
+                                        <a class="text-nowrap" href="@artifacts.RootUrl.AbsoluteUri" target="_blank" rel="noopener">Browse in Jenkins ↗</a>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <span class="text-body-secondary">—</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else
+        {
+            <div class="card-body text-center py-4">
+                <h3 class="h6">No branches discovered yet</h3>
+                @if (row.Url != null)
+                {
+                    <a href="@(new Uri(row.Url, "indexing/console").AbsoluteUri)" target="_blank" rel="noopener">View scan log ↗</a>
+                }
+            </div>
+        }
+        <details class="px-3 py-2 small text-body-secondary">
+            <summary>Unlink project</summary>
+            <form method="post" asp-page-handler="Unlink" class="mt-2">
+                <input type="hidden" name="serverId" value="@project.ServerId" />
+                <input type="hidden" name="fullName" value="@project.FullName" />
+                <p>Jenkins keeps the project, its builds and scheduled triggers.</p>
+                <button type="submit" class="btn btn-outline-danger btn-sm">Unlink from SvnHub</button>
+            </form>
+        </details>
+    </section>
+}
+
+@section Scripts {
+    @if (Model.Mode != null)
+    {
+        <script src="~/js/ci.js" asp-append-version="true"></script>
+    }
+}

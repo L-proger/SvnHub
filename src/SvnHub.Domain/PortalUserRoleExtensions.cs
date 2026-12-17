@@ -12,6 +12,7 @@ public static class PortalUserRoleExtensions
     public const string RepoReadClaim = "repo.read";
     public const string RepoWriteClaim = "repo.write";
     public const string RepoHooksClaim = "repo.hooks";
+    public const string RepoCiClaim = "repo.ci";
     public const string AdminSystemClaim = "admin.system";
     public const string AdminUsersClaim = "admin.users";
     public const string OwnerClaim = "owner";
@@ -30,6 +31,7 @@ public static class PortalUserRoleExtensions
         roles.HasFlag(PortalUserRoles.RepoAdmin) ||
         roles.HasFlag(PortalUserRoles.AdminSystem) ||
         roles.HasFlag(PortalUserRoles.RepoHooks) ||
+        roles.HasFlag(PortalUserRoles.RepoCi) ||
         roles.HasFlag(PortalUserRoles.AdminUsers) ||
         roles.HasFlag(PortalUserRoles.Owner) ||
         roles.HasFlag(PortalUserRoles.RepoCreate);

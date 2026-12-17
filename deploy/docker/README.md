@@ -3,6 +3,40 @@
 This setup runs **SvnHub + Apache (SVN DAV)** inside a single container on **HTTP**.
 Your **host Apache2** terminates **HTTPS** and reverse-proxies to the container.
 
+## Docker development on Windows
+
+Use Docker Desktop with Linux containers. From the repository root, start the local environment in PowerShell.
+
+```powershell
+.\deploy\docker\dev.ps1
+```
+
+Open [SvnHub](http://127.0.0.1:8889/) and create the first owner. The `svnhub-dev` Compose project builds the same image as production. It stores settings, keys and repositories in separate Docker volumes, `svnhub-dev_data` and `svnhub-dev_repos`. It leaves the Windows F5 data and production bind mounts alone. Use a test account and create a test repository here.
+
+For Jenkins, pass the IPv4 address of the Windows PC on the trusted LAN. Replace the example address with the one reachable from the Jenkins controller and build agents.
+
+```powershell
+.\deploy\docker\dev.ps1 -SvnAddress 192.168.1.20
+```
+
+| Address | Purpose |
+| --- | --- |
+| `http://127.0.0.1:8889/` | Local web UI, setup and normal Apache routes |
+| `http://192.168.1.20:8890/svn/Example` | Authenticated SVN access for repository `Example` on the selected interface |
+
+The second listener serves only SVN. Without `-SvnAddress` it binds to `127.0.0.1`. This test listener uses HTTP Basic over plain HTTP. Keep it on a trusted network and restrict inbound TCP 8890 to the Jenkins machines in Windows Firewall. Give Jenkins its own SVN credentials with read access. The Jenkins API token in SvnHub authenticates requests in the opposite direction.
+
+The script sets the default SVN base URL for checkout links. A URL saved under **Administration → Server settings** takes precedence. Update it there if the PC address changes. To check access from a Jenkins agent, run `svn ls http://192.168.1.20:8890/svn/Example --username jenkins --no-auth-cache`.
+
+In VS Code, select **SvnHub — Docker Development** and press F5. Enter the SVN listener address at the prompt. The task waits for the web service, then opens Edge. Ending the browser debug session stops the container. Use **SvnHub.Web (F5)** for local C# debugging.
+
+Run the start command again after code changes. To follow logs or stop the container while keeping the volumes, use the following commands.
+
+```powershell
+.\deploy\docker\dev.ps1 logs
+.\deploy\docker\dev.ps1 stop
+```
+
 ## Configure host paths (bind mounts)
 
 This setup uses **bind mounts** so you control where data lives on the host.

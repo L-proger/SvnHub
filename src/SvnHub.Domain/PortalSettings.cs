@@ -30,6 +30,8 @@ public sealed record PortalSettings
     /// </summary>
     public IReadOnlyList<string> SvnBaseUrlAliases { get; init; } = [];
 
+    public IReadOnlyList<JenkinsServer> JenkinsServers { get; init; } = [];
+
     /// <summary>
     /// Maximum allowed upload size for the web UI (bytes).
     /// This is enforced by the server and by request body limits.
@@ -42,3 +44,5 @@ public sealed record PortalSettings
 
     public int IndexingMaxRevisionsPerRepositoryPerScan { get; init; } = 200;
 }
+
+public sealed record JenkinsServer(Guid Id, string BaseUrl, string UserName, string ProtectedToken);

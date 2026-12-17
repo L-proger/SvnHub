@@ -18,6 +18,8 @@ dotnet run --project src/SvnHub.Web
 - First setup page: `GET /Setup`
 - Main configuration file: `src/SvnHub.Web/appsettings.json`
 
+For a Windows test server with Apache, SVN checkout and persistent Linux volumes, run `.\deploy\docker\dev.ps1` or select **SvnHub — Docker Development** in VS Code. See [Docker development on Windows](deploy/docker/README.md#docker-development-on-windows) to make SVN accessible to Jenkins.
+
 ## Docker Deployment
 
 Docker deployment files live in `deploy/docker/`. The container runs SvnHub UI
@@ -86,6 +88,35 @@ host, and port, without a path) to `SvnHub:McpAllowedOrigins`. Docker deployment
 can set one origin through `SVNHUB_MCP_ALLOWED_ORIGIN`; additional origins can be
 configured as `SvnHub__McpAllowedOrigins__1`, `__2`, and so on.
 
+## Jenkins connections
+
+SvnHub owners can add and manage servers under **Administration → Jenkins**. Enter the Jenkins base URL (including any path prefix), username and [API token](https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/). Use HTTPS and a Jenkins account with `Overall/Read`.
+
+**Test connection** verifies the authenticated username and read access to the Jenkins API from the SvnHub host. It does not follow redirects, save settings or trigger builds. Select **Save connection** to persist the connection. Leave the token blank to reuse it for the same URL and username.
+
+SvnHub protects each token with ASP.NET Core Data Protection. Restrict access to the data directory and back up `config.json` and `data-protection-keys/` together. If you lose the keys, enter new tokens for the saved connections.
+
+### Repository CI
+
+SvnHub Owners can delegate the **CI** tab under **Administration → Users → Administrative roles**. Grant `repo.ci` to a trusted user to manage CI in repositories they administer. Direct, group and inherited repository admin grants apply as for `repo.hooks`. Owners retain access to all repositories. Only Owners can grant or revoke `repo.ci` and manage Jenkins connections and API tokens.
+
+CI actions use the shared Jenkins account. Its permissions determine which folders, templates, empty projects and SVN credential names and IDs are available. Grant the account access only to Jenkins resources intended for these users. Choose **Add project** to link multiple projects across Jenkins servers.
+
+The **CI** tab shows the latest build status for `trunk` or the branch or tag you are browsing. This always describes the latest build, even when viewing an older SVN revision. Hover over the tab or focus it to see the branch, projects, build numbers and when Jenkins scheduled each build in your local time. A failed build takes priority across matching projects. A dash means there is no matching job or build, and a question mark means the status is unavailable. The indicator loads once per page without blocking the file browser. The repository list makes no Jenkins requests.
+
+- **Link existing → Link** connects a job whose configured SVN sources all point to this repository, including its branches and tags. SvnHub checks the SVN base URL and configured aliases. It reads Freestyle locations from the Jenkins API and needs access to `config.xml` for Pipeline and Multibranch projects. Jobs with unknown sources, including checkouts defined only in scripts, are hidden. Linking starts no builds. SvnHub rechecks the source before showing results or requesting a scan. If a project changes repositories, you can still unlink it.
+- **Link existing → Set up SVN** is available for Multibranch Pipelines with no sources and no branch jobs. Review the URL, SVN credentials and branch patterns. **Add SVN source and link** updates that project in Jenkins and requires permission to configure it. SvnHub preserves the pipeline's build settings and triggers. Enabled projects scan immediately and may start builds. Disabled projects stay disabled.
+- **Copy project** uses a readable Multibranch Pipeline with exactly one Subversion source on the same Jenkins server. SvnHub replaces the SVN URL and source ID. You can keep or replace the credential ID or choose anonymous access. Review inherited triggers, notifications, branch filters and plugin settings before copying. Shared pipeline scripts work through the template's existing configuration. Disabled projects stay disabled.
+- **New pipeline** creates a standard Multibranch Pipeline. Jenkins checks each matching path for a `Jenkinsfile` independently. Scans run on creation and every 15 minutes.
+
+For **New pipeline** and **Set up SVN**, **Include branches** starts with the [Subversion plugin default](https://github.com/jenkinsci/subversion-plugin/blob/master/src/main/java/jenkins/scm/impl/subversion/SubversionSCMSource.java#L770) `trunk,branches/*,tags/*,sandbox/*`. Edit the comma-separated patterns before submitting to limit the first scan. **Copy project** keeps the original filters.
+
+**SVN credentials** lists names and IDs from the [Jenkins Subversion picker](https://github.com/jenkinsci/subversion-plugin/blob/master/src/main/java/jenkins/scm/impl/subversion/SubversionSCMSource.java#L790) for the checkout URL and destination folder or existing project. Passwords and private keys stay in Jenkins. If the list is empty or unavailable, enter the Jenkins credential ID manually. The plugin may restrict listing at the Jenkins root. When copying across folders, check that the destination can use the inherited ID.
+
+For creation, install [Subversion](https://plugins.jenkins.io/subversion/) and [Pipeline: Multibranch](https://plugins.jenkins.io/workflow-multibranch/) and grant the Jenkins account read, create and build access in the destination folder. Check who can commit build scripts. The controller and agents must be able to reach the displayed checkout URL. For private SVN, use HTTPS and a Jenkins credential with SVN read access available in that folder.
+
+**Refresh** loads the latest build per job or branch. For builds with archived artifacts, **Download ZIP** downloads all files with their folder structure and **Browse in Jenkins** opens the artifact root for that build. Revision links appear when Jenkins reports SVN revisions for this repository. **Scan now** requests a Multibranch scan. **Unlink** removes only the selected association in SvnHub. The Jenkins project, its builds and scheduled triggers remain in place.
+
 ## Altium PCB preview
 
 Open a `.PcbDoc` and select **3D** to load the assembly from the displayed SVN revision. Left-click to select, left-drag to pan and scroll to zoom. Right-drag on the board or a component to orbit around the point under the cursor. **Top**, **Bottom** and **Reset view** frame the board. Switch back to **2D** to inspect the layout.
@@ -108,6 +139,7 @@ A procedural studio supplies the background and environment reflections. Height 
 Keep SvnHub runtime data outside the Git checkout. The data directory contains:
 
 - `config.json`
+- `data-protection-keys/`
 - `users.json`
 - `repos.json`
 - `groups.json`

@@ -1,0 +1,303 @@
+@model SvnHub.Web.Pages.Repos.CiModel
+@using SvnHub.App.Support
+@{
+    var repo = Model.Repository;
+    var repoName = repo.Name;
+    var mode = Model.Mode;
+    var source = Model.Source;
+    var folder = Model.Folder;
+    var serverId = Model.Server?.Id;
+    var picking = (mode is "link" or "copy") && source == null;
+    var setup = mode == "link" && source != null;
+    var contents = Model.Contents;
+    var tabs = new[] { ("link", "Link existing"), ("copy", "Copy project"), ("new", "New pipeline") };
+    string? Browse(string folder, string? source) => Url.Page("/Repos/Ci", new { repoName, serverId, mode, folder, source });
+}
+
+@if (Model.Server is not { } server)
+{
+    <div class="card card-body align-items-start">
+        <h2 class="h5">Connect to Jenkins</h2>
+        @if (Model.CanManageConnections)
+        {
+            <p>Add a Jenkins server to link or create projects for <strong>@repoName</strong>.</p>
+            <a class="btn btn-primary" asp-page="/Admin/Jenkins">Add connection</a>
+        }
+        else
+        {
+            <p class="mb-0">Ask a SvnHub Owner to add a Jenkins connection before setting up CI for <strong>@repoName</strong>.</p>
+        }
+    </div>
+    return;
+}
+
+<div class="row g-4">
+    <div class="col-lg-8">
+        <div class="card">
+            <nav class="card-header" aria-label="Add a Jenkins project">
+                <div class="nav nav-tabs card-header-tabs">
+                    @foreach (var (key, label) in tabs)
+                    {
+                        <a class="nav-link @(mode == key ? "active" : null)" aria-current="@(mode == key ? "page" : null)"
+                           asp-page="/Repos/Ci" asp-route-repoName="@repoName" asp-route-mode="@key"
+                           asp-route-serverId="@serverId" asp-route-folder="@folder">@label</a>
+                    }
+                </div>
+            </nav>
+            <div class="card-body">
+                <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                    <span class="text-body-secondary">Jenkins</span>
+                    @if (Model.Servers.Count == 1)
+                    {
+                        <span class="text-break">@server.BaseUrl</span>
+                    }
+                    else
+                    {
+                        <div class="dropdown">
+                            <button class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">@server.BaseUrl</button>
+                            <div class="dropdown-menu">
+                                @foreach (var item in Model.Servers)
+                                {
+                                    <a class="dropdown-item" asp-page="/Repos/Ci" asp-route-repoName="@repoName" asp-route-mode="@mode" asp-route-serverId="@item.Id">@item.BaseUrl</a>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+                @if (source != null)
+                {
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        <span class="text-body-secondary">@(setup ? "Configure" : "Copy from")</span>
+                        <strong class="text-break">@source</strong>
+                        <a href="@Browse(JenkinsPath.Parent(source), null)">Change</a>
+                    </div>
+                }
+                @if (!setup)
+                {
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                        <span class="text-body-secondary">@(picking ? "Folder" : "Destination")</span>
+                        <a href="@Browse("", source)">Root</a>
+                        @{ var parent = ""; }
+                        @foreach (var name in folder.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            parent = JenkinsPath.Child(parent, name);
+                            <span class="text-body-secondary">/</span>
+                            <a class="text-break" href="@Browse(parent, source)">@name</a>
+                        }
+                        @if (!picking && contents is { Folders.Length: > 0 })
+                        {
+                            <div class="dropdown">
+                                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">Choose folder</button>
+                                <div class="dropdown-menu overflow-auto" style="max-height:18rem">
+                                    @foreach (var name in contents.Folders)
+                                    {
+                                        <a class="dropdown-item" href="@Browse(JenkinsPath.Child(folder, name), source)">@name</a>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (contents != null && picking)
+                {
+                    <input id="ci-filter" type="search" class="form-control mb-2" placeholder="Filter this folder…" aria-label="Filter this folder" hidden />
+                    <form method="post" asp-page-handler="Link" id="ci-items" class="list-group overflow-auto" style="max-height: 50vh">
+                        <input type="hidden" name="serverId" value="@server.Id" />
+                        @foreach (var name in contents.Folders)
+                        {
+                            <a class="list-group-item list-group-item-action d-flex gap-3" data-name="@name" href="@Browse(JenkinsPath.Child(folder, name), null)">
+                                <span class="me-auto text-break">@name</span><span class="text-body-secondary">Folder ›</span>
+                            </a>
+                        }
+                        @foreach (var name in contents.Projects)
+                        {
+                            var fullName = JenkinsPath.Child(folder, name);
+                            <div class="list-group-item d-flex align-items-center gap-3" data-name="@name">
+                                <a class="me-auto text-break" href="@JenkinsPath.Item(new Uri(server.BaseUrl), fullName).AbsoluteUri" target="_blank" rel="noopener">@name ↗</a>
+                                @if (mode == "copy")
+                                {
+                                    <a class="btn btn-sm btn-outline-primary" href="@Browse(folder, fullName)">Select</a>
+                                }
+                                else if (repo.Projects.Any(p => p.ServerId == server.Id && p.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    <span class="small text-body-secondary">Linked</span>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-sm btn-outline-primary" type="submit" name="fullName" value="@fullName">Link</button>
+                                }
+                            </div>
+                        }
+                        @foreach (var name in contents.EmptyPipelines)
+                        {
+                            var fullName = JenkinsPath.Child(folder, name);
+                            <div class="list-group-item d-flex flex-wrap align-items-center gap-2" data-name="@name">
+                                <div class="me-auto text-break">
+                                    <a href="@JenkinsPath.Item(new Uri(server.BaseUrl), fullName).AbsoluteUri" target="_blank" rel="noopener">@name ↗</a>
+                                    <small class="text-body-secondary d-block">No branch sources</small>
+                                </div>
+                                <a class="btn btn-sm btn-outline-primary" href="@Browse(folder, fullName)">Set up SVN</a>
+                            </div>
+                        }
+                    </form>
+                    @if (contents.HasUnreadableProjects)
+                    {
+                        <p class="small text-warning-emphasis mt-3 mb-0" role="status">
+                            Some project configurations could not be read. Check the Jenkins account's access.
+                        </p>
+                    }
+                    @if (contents.Projects.Length + contents.EmptyPipelines.Length == 0)
+                    {
+                        <p class="text-center text-body-secondary my-4">
+                            @(mode == "link" ? "No matching SVN projects in this folder." : "No compatible templates in this folder.")
+                            <a asp-page="/Repos/Ci" asp-route-repoName="@repoName" asp-route-mode="new"
+                               asp-route-serverId="@serverId" asp-route-folder="@folder">Create a new pipeline</a>
+                        </p>
+                    }
+                    <p id="ci-empty" class="text-center text-body-secondary my-4" hidden>No matching projects or folders.</p>
+                }
+                else if (contents != null)
+                {
+                    var missing = contents.MissingPlugins;
+                    @if (repo.CheckoutUrl == null)
+                    {
+                        <div class="alert alert-warning">Configure an HTTP or HTTPS SVN base URL in Administration to continue.</div>
+                    }
+                    @if (missing is { Length: > 0 })
+                    {
+                        <div class="alert alert-warning">
+                            Install or enable <strong>@string.Join(", ", missing)</strong> in
+                            <a class="alert-link" href="@(new Uri(new Uri(server.BaseUrl), "manage/pluginManager/").AbsoluteUri)" target="_blank" rel="noopener">Jenkins Plugins ↗</a>.
+                            <a class="alert-link ms-2" href="@Browse(folder, source)">Check again</a>
+                        </div>
+                    }
+                    <form method="post" asp-page-handler="@(setup ? "Configure" : "Create")" autocomplete="off">
+                        <input type="hidden" name="serverId" value="@server.Id" />
+                        <input type="hidden" name="folder" value="@folder" />
+                        <input type="hidden" name="checkoutUrl" value="@repo.CheckoutUrl" />
+                        <input type="hidden" name="source" value="@source" />
+                        <input type="hidden" name="fingerprint" value="@Model.Template?.Fingerprint" />
+                        @if (setup)
+                        {
+                            <p>This will add a Subversion branch source to the existing Jenkins project <strong class="text-break">@source</strong> and link it to <strong>@repoName</strong>.</p>
+                        }
+                        else
+                        {
+                            <div class="mb-3">
+                                <label class="form-label" asp-for="ProjectName">Project name</label>
+                                <input class="form-control" asp-for="ProjectName" required maxlength="255" spellcheck="false" />
+                                @if (contents.Projects.Concat(contents.Folders).Contains(Model.ProjectName, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    <div class="form-text text-warning-emphasis">This name is taken. Choose another name or folder.</div>
+                                }
+                            </div>
+                        }
+                        @{
+                            var inherit = Model.Template?.UsesCredentials == true;
+                            var defaultAccess = inherit ? "Inherit from source" : "Anonymous access";
+                            var credentials = Model.SvnCredentials?.Value;
+                        }
+                        <div class="mb-3">
+                            <label class="form-label" asp-for="CredentialsId">SVN credentials</label>
+                            @if (credentials is { Length: > 0 })
+                            {
+                                <select class="form-select" asp-for="CredentialsId">
+                                    <option value="">@defaultAccess</option>
+                                    @if (Model.CredentialsId is { Length: > 0 } previous && !credentials.Any(c => c.Id == previous))
+                                    {
+                                        <option value="@previous">@previous (not listed by Jenkins)</option>
+                                    }
+                                    @foreach (var credential in credentials)
+                                    {
+                                        <option value="@credential.Id">@(credential.Name == credential.Id ? credential.Id : $"{credential.Name} — {credential.Id}")</option>
+                                    }
+                                </select>
+                            }
+                            else
+                            {
+                                <input class="form-control" asp-for="CredentialsId" maxlength="256" placeholder="@defaultAccess" spellcheck="false" aria-describedby="credential-help" />
+                                <div class="form-text" id="credential-help">
+                                    @if (Model.SvnCredentials?.Error != null)
+                                    {
+                                        <span class="text-warning-emphasis">Could not list credentials. @Model.SvnCredentials.Error</span>
+                                    }
+                                    else if (credentials != null)
+                                    {
+                                        <span>Jenkins returned no matching credentials.</span>
+                                    }
+                                    Enter a Jenkins credential ID or leave blank for @(inherit ? "the source project's credentials" : "anonymous access").
+                                </div>
+                            }
+                        </div>
+                        @if (inherit)
+                        {
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" asp-for="Anonymous" />
+                                <label class="form-check-label" asp-for="Anonymous">Use anonymous SVN access</label>
+                            </div>
+                        }
+                        @if (mode == "new" || setup)
+                        {
+                            <div class="mb-3">
+                                <label class="form-label" asp-for="Includes">Include branches</label>
+                                <input class="form-control font-monospace" asp-for="Includes" required spellcheck="false" aria-describedby="includes-help" />
+                                <div class="form-text" id="includes-help">Separate SVN paths or patterns with commas. The first scan may start builds for all matching paths.</div>
+                            </div>
+                        }
+                        <div class="d-flex justify-content-end border-top pt-3">
+                            <button type="submit" class="btn btn-primary" disabled="@(repo.CheckoutUrl == null || missing is { Length: > 0 })">
+                                @(setup ? "Add SVN source and link" : Model.Template?.Disabled == true ? "Create disabled copy" : mode == "copy" ? "Copy and scan" : "Create and scan")
+                            </button>
+                        </div>
+                    </form>
+                }
+            </div>
+        </div>
+    </div>
+    <aside class="col-lg-4">
+        @if (setup)
+        {
+            <h2 class="h5">Subversion source</h2>
+            <p class="text-break">@repo.CheckoutUrl</p>
+            <p>The project keeps its build configuration and triggers.</p>
+            <p class="text-warning-emphasis">@(Model.Template?.Disabled == true ? "This project will stay disabled." : "Jenkins will scan the repository immediately.")</p>
+        }
+        else if (mode == "link")
+        {
+            <h2 class="h5">Link an existing job</h2>
+            <p><strong>Link</strong> connects a job that already uses <strong>@repoName</strong>. It starts no builds.</p>
+            <p>For an empty Multibranch Pipeline, choose <strong>Set up SVN</strong> to review and add the first source.</p>
+            @if (repo.CheckoutUrl != null)
+            {
+                <p class="text-body-secondary text-break">@repo.CheckoutUrl</p>
+            }
+            <p class="text-body-secondary">To reuse a project from another repository, choose <strong>Copy project</strong>.</p>
+        }
+        else if (picking)
+        {
+            <h2 class="h5">Choose a source project</h2>
+            <p>Select a Multibranch Pipeline with one Subversion source. The copy will use this repository's SVN URL.</p>
+            <p class="text-body-secondary">Jenkins must allow reading the project's configuration. The original project and its builds stay in place.</p>
+        }
+        else
+        {
+            <h2 class="h5">Subversion source</h2>
+            <p class="text-break">@repo.CheckoutUrl</p>
+            @if (Model.Template is { } template)
+            {
+                <dl class="text-break">
+                    <dt>Includes</dt><dd>@(template.Includes.Length == 0 ? "Default" : template.Includes)</dd>
+                    <dt>Excludes</dt><dd>@(template.Excludes.Length == 0 ? "None" : template.Excludes)</dd>
+                </dl>
+                <p>Copies the build configuration, triggers, notifications and plugin settings. Check that they are suitable for this repository.</p>
+                @if (template.Disabled) { <p class="text-warning-emphasis">The source is disabled. The copy will stay disabled.</p> }
+            }
+            else
+            {
+                <p>Jenkins looks for a <code>Jenkinsfile</code> in each matching path.</p>
+                <p class="text-body-secondary">Scans on creation and every 15 minutes. To use shared build scripts, copy an existing project.</p>
+            }
+        }
+    </aside>
+</div>

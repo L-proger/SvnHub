@@ -53,6 +53,10 @@ public static class RepositoryManagementEvaluator
     public static bool CanAdminRepository(PortalState state, Guid actorUserId, Guid repositoryId) =>
         GetRole(state, actorUserId, repositoryId) is { } role && role >= RepositoryManagementRole.Admin;
 
+    public static bool CanManageRepositoryCi(PortalState state, Guid actorUserId, Guid repositoryId) =>
+        state.Users.Any(u => u.Id == actorUserId && u.IsActive && u.Roles.HasEffectiveRole(PortalUserRoles.RepoCi)) &&
+        CanAdminRepository(state, actorUserId, repositoryId);
+
     public static bool CanManageRepositoryHooks(PortalState state, Guid actorUserId, Guid repositoryId)
     {
         var user = state.Users.FirstOrDefault(u => u.Id == actorUserId);

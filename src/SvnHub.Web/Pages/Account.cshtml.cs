@@ -324,6 +324,11 @@ public sealed class AccountModel : PageModel
             names.Add(PortalUserRoleExtensions.RepoHooksClaim);
         }
 
+        if (roles.HasFlag(PortalUserRoles.RepoCi))
+        {
+            names.Add(PortalUserRoleExtensions.RepoCiClaim);
+        }
+
         return names.Count == 0 ? "User" : string.Join(", ", names);
     }
 

@@ -1,0 +1,33 @@
+name: svnhub-dev
+
+services:
+  svnhub:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8889:8080"
+      - "${SVNHUB_DEV_SVN_ADDRESS:-127.0.0.1}:8890:8081"
+    environment:
+      SvnHub__SvnBaseUrl: "http://${SVNHUB_DEV_SVN_ADDRESS:-127.0.0.1}:8890/svn"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-proxy", "--tries=1", "--max-redirect=0", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 1s
+      retries: 3
+    configs:
+      - source: svn_listener
+        target: /etc/apache2/conf-enabled/svnhub-dev.conf
+    volumes:
+      - data:/var/lib/svnhub/data
+      - repos:/var/lib/svnhub/repos
+
+configs:
+  svn_listener:
+    file: ./apache/svnhub-dev.conf
+
+volumes:
+  data:
+  repos:

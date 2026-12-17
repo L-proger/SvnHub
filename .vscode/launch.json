@@ -1,0 +1,37 @@
+﻿{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SvnHub.Web (F5)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "postDebugTask": "shutdown-build-servers",
+      "program": "dotnet",
+      "args": [
+        "${workspaceFolder}/src/SvnHub.Web/bin/Debug/net10.0/SvnHub.Web.dll",
+        "--urls",
+        "http://0.0.0.0:5100"
+      ],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "\\bNow listening on:\\s+http://0\\.0\\.0\\.0:(\\d+)",
+        "uriFormat": "http://localhost:%s"
+      }
+    },
+    {
+      "name": "SvnHub — Docker Development",
+      "type": "msedge",
+      "request": "launch",
+      "preLaunchTask": "svnhub-dev: up",
+      "postDebugTask": "svnhub-dev: stop",
+      "url": "http://127.0.0.1:8889/",
+      "webRoot": "${workspaceFolder}/src/SvnHub.Web/wwwroot"
+    }
+  ]
+}

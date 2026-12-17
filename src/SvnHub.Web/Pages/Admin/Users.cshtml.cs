@@ -93,6 +93,7 @@ public sealed class UsersModel : PageModel
         if (roles.HasFlag(PortalUserRoles.RepoWrite)) parts.Add("repo.write");
         if (roles.HasFlag(PortalUserRoles.AdminSystem)) parts.Add(PortalUserRoleExtensions.AdminSystemClaim);
         if (roles.HasFlag(PortalUserRoles.RepoHooks)) parts.Add(PortalUserRoleExtensions.RepoHooksClaim);
+        if (roles.HasFlag(PortalUserRoles.RepoCi)) parts.Add(PortalUserRoleExtensions.RepoCiClaim);
         if (roles.HasFlag(PortalUserRoles.AdminUsers)) parts.Add(PortalUserRoleExtensions.AdminUsersClaim);
 
         return string.Join(", ", parts);

@@ -161,6 +161,16 @@ builder.Services.AddSingleton<GroupService>();
 builder.Services.AddSingleton<PermissionService>();
 builder.Services.AddSingleton<AccessService>();
 builder.Services.AddSingleton<SettingsService>();
+builder.Services.AddSingleton<IJenkinsTokenProtector, JenkinsTokenProtector>();
+builder.Services.AddScoped<JenkinsService>();
+builder.Services.AddScoped<RepositoryCiService>();
+builder.Services.AddHttpClient<IJenkinsClient, JenkinsClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.MaxResponseContentBufferSize = 512 * 1024;
+})
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    .RemoveAllLoggers();
 builder.Services.AddSingleton<UserThemeAccessor>();
 builder.Services.AddSingleton<BrandingService>();
 builder.Services.AddSingleton<ApiTokenService>();

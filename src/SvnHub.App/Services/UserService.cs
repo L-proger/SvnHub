@@ -20,6 +20,7 @@ public sealed class UserService
         PortalUserRoles.AdminUsers |
         PortalUserRoles.AdminSystem |
         PortalUserRoles.RepoHooks |
+        PortalUserRoles.RepoCi |
         PortalUserRoles.Owner;
 
     private readonly IPortalStore _store;
@@ -142,7 +143,7 @@ public sealed class UserService
             (roles & ~assignableRoles) != PortalUserRoles.None)
         {
             return OperationResult<PortalUser>.Fail(
-                "You can only assign repository grants that you hold. Administrative roles and repo.hooks require an Owner.");
+                "You can only assign repository grants that you hold. Only Owners can assign administrative roles, repo.hooks and repo.ci.");
         }
 
         if (state.Users.Any(u => string.Equals(u.UserName, userName, StringComparison.OrdinalIgnoreCase)))
@@ -718,7 +719,7 @@ public sealed class UserService
         if ((changedRoles & ~assignableRoles) != PortalUserRoles.None)
         {
             return OperationResult<PortalUser>.Fail(
-                "You can only change repository grants that you hold. Administrative roles and repo.hooks require an Owner.");
+                "You can only change repository grants that you hold. Only Owners can change administrative roles, repo.hooks and repo.ci.");
         }
 
         if (user.Roles == newRoles)
