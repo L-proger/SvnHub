@@ -106,7 +106,9 @@ Filter the results and use the header checkbox to select visible matches. Select
 
 ### Repository CI
 
-SvnHub Owners can delegate the **CI** tab under **Administration → Users → Administrative roles**. Grant `repo.ci` to a trusted user to manage CI in repositories they administer. Direct, group and inherited repository admin grants apply as for `repo.hooks`. Owners retain access to all repositories. Only Owners can grant or revoke `repo.ci` and manage Jenkins connections and API tokens.
+Anyone with read access to the repository root can see the **CI** tab, build indicator, results and artifact links for linked projects. Access to a subfolder alone does not grant access to this repository-wide view. Jenkins checks the visitor's own permissions when they follow a link or download artifacts.
+
+Owners can delegate CI management under **Administration → Users → Administrative roles**. Grant `repo.ci` to a trusted user to view builds, scan, create, configure, link and unlink projects in repositories they administer. Direct, group and inherited repository admin grants apply as for `repo.hooks`. Owners retain access to all repositories. Only Owners can grant or revoke `repo.ci`, manage Jenkins connections and API tokens, or link projects in bulk.
 
 CI actions use the shared Jenkins account. Its permissions determine which folders, templates, empty projects and SVN credential names and IDs are available. Grant the account access only to Jenkins resources intended for these users. Choose **Add project** to link multiple projects across Jenkins servers.
 

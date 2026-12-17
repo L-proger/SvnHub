@@ -6,16 +6,29 @@ using SvnHub.Domain;
 namespace SvnHub.App.Services;
 
 public sealed record CiServer(Guid Id, string BaseUrl);
-public sealed record RepositoryCi(string Name, string? CheckoutUrl, IReadOnlyList<CiProject> Projects, IReadOnlyList<CiServer> Servers);
+public sealed record RepositoryCi(string Name, string? CheckoutUrl, IReadOnlyList<CiProject> Projects,
+    IReadOnlyList<CiServer> Servers, bool CanManage, bool CanOpenSettings);
+
+internal readonly record struct RepositoryCiAccess(bool CanReadRoot, bool CanManage)
+{
+    public bool CanView => CanReadRoot || CanManage;
+
+    public static RepositoryCiAccess For(PortalState state, Guid actor, Guid repositoryId) => new(
+        RepositoryAccessEvaluator.GetAccess(state, actor, repositoryId, "/") >= AccessLevel.Read,
+        RepositoryManagementEvaluator.CanManageRepositoryCi(state, actor, repositoryId));
+}
 
 public sealed partial class RepositoryCiService(IPortalStore store, SettingsService settings, JenkinsService jenkins)
 {
     private const string Unavailable = "Repository, project or Jenkins connection unavailable.";
     private static readonly object LinkGate = new();
 
-    private static Repository? Find(PortalState state, Guid actor, string repoName)
+    private static Repository? FindAvailable(PortalState state, string repoName) =>
+        state.Repositories.FirstOrDefault(r => r.IsAvailable && r.Name.Equals(repoName, StringComparison.OrdinalIgnoreCase));
+
+    private static Repository? FindManaged(PortalState state, Guid actor, string repoName)
     {
-        var repo = state.Repositories.FirstOrDefault(r => r.IsAvailable && r.Name.Equals(repoName, StringComparison.OrdinalIgnoreCase));
+        var repo = FindAvailable(state, repoName);
         return repo != null && RepositoryManagementEvaluator.CanManageRepositoryCi(state, actor, repo.Id) ? repo : null;
     }
 
@@ -29,21 +42,28 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
     public RepositoryCi? Get(Guid actor, string repoName)
     {
         var state = store.Read();
-        var repo = Find(state, actor, repoName);
-        return repo == null ? null : new(repo.Name, CheckoutUrl(state, repo), repo.CiProjects,
-            state.Settings.JenkinsServers.Select(s => new CiServer(s.Id, s.BaseUrl)).ToArray());
+        var repo = FindAvailable(state, repoName);
+        if (repo == null) return null;
+        var access = RepositoryCiAccess.For(state, actor, repo.Id);
+        if (!access.CanView) return null;
+
+        var servers = state.Settings.JenkinsServers
+            .Where(s => access.CanManage || repo.CiProjects.Any(p => p.ServerId == s.Id))
+            .Select(s => new CiServer(s.Id, s.BaseUrl)).ToArray();
+        return new(repo.Name, access.CanManage ? CheckoutUrl(state, repo) : null, repo.CiProjects, servers,
+            access.CanManage, access.CanManage || RepositoryManagementEvaluator.CanAdminRepository(state, actor, repo.Id));
     }
 
-    private static bool Linked(Repository repo, Guid serverId, string name) =>
-        repo.CiProjects.Any(p => p.ServerId == serverId && p.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
+    private static CiProject? FindLink(Repository repo, Guid serverId, string name) =>
+        repo.CiProjects.FirstOrDefault(p => p.ServerId == serverId && p.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
 
     private Task<OperationResult<T>> WithServer<T>(Guid actor, string repoName, Guid serverId,
-        Func<Repository, JenkinsServer, IJenkinsApi, Task<OperationResult<T>>> action, string? linkedName = null)
+        Func<Repository, JenkinsServer, IJenkinsApi, Task<OperationResult<T>>> action)
     {
         var state = store.Read();
-        var repo = Find(state, actor, repoName);
+        var repo = FindManaged(state, actor, repoName);
         var server = state.Settings.JenkinsServers.FirstOrDefault(s => s.Id == serverId);
-        if (repo == null || server == null || linkedName != null && !Linked(repo, serverId, linkedName))
+        if (repo == null || server == null)
             return Task.FromResult(OperationResult<T>.Fail(Unavailable));
         return jenkins.UseAsync(server, api => action(repo, server, api));
     }
@@ -71,7 +91,7 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
         WithServer(actor, repoName, serverId, async (repo, server, api) =>
         {
             if (!JenkinsPath.IsProject(name)) return OperationResult<string>.Fail("Choose a valid project.");
-            if (Linked(repo, serverId, name)) return OperationResult<string>.Fail("Project already linked.");
+            if (FindLink(repo, serverId, name) != null) return OperationResult<string>.Fail("Project already linked.");
             var result = await api.GetBuildsAsync(name, Urls(repo), ct);
             if (!result.Success) return OperationResult<string>.Fail(result.Error!);
             return Save(actor, repo.Id, new(serverId, name), "jenkins.link", server)
@@ -94,7 +114,7 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
             if (pipeline.Template == null && (string.IsNullOrWhiteSpace(pipeline.Includes) ||
                 pipeline.Includes.Any(char.IsControl) || pipeline.Includes.All(c => c == ',' || char.IsWhiteSpace(c))))
                 return OperationResult<string>.Fail("Enter at least one branch pattern.");
-            if (Linked(repo, serverId, pipeline.FullName)) return OperationResult<string>.Fail("Project already linked.");
+            if (FindLink(repo, serverId, pipeline.FullName) != null) return OperationResult<string>.Fail("Project already linked.");
             if (string.IsNullOrEmpty(pipeline.RepositoryUrl) || pipeline.RepositoryUrl != CheckoutUrl(store.Read(), repo))
                 return OperationResult<string>.Fail("Review the SVN checkout URL before continuing.");
 
@@ -108,7 +128,7 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
                 return OperationResult<string>.Fail("An item with this name already exists in the selected folder.");
 
             var current = store.Read();
-            if (Find(current, actor, repoName)?.Id != repo.Id || !current.Settings.JenkinsServers.Contains(server) ||
+            if (FindManaged(current, actor, repoName)?.Id != repo.Id || !current.Settings.JenkinsServers.Contains(server) ||
                 CheckoutUrl(current, repo) != pipeline.RepositoryUrl) return OperationResult<string>.Fail(Unavailable);
             var created = await api.CreateAsync(pipeline, ct);
             if (created.Value == null) return OperationResult<string>.Fail(created.Error!);
@@ -129,11 +149,19 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
         });
 
     public Task<OperationResult<CiBuilds>> BuildsAsync(Guid actor, string repoName, Guid serverId, string name, CancellationToken ct,
-        bool statusOnly = false) =>
-        WithServer(actor, repoName, serverId, async (repo, _, api) =>
+        bool statusOnly = false)
+    {
+        var state = store.Read();
+        var repo = FindAvailable(state, repoName);
+        if (repo == null || !RepositoryCiAccess.For(state, actor, repo.Id).CanView ||
+            FindLink(repo, serverId, name) is not { } project ||
+            state.Settings.JenkinsServers.FirstOrDefault(s => s.Id == serverId) is not { } server)
+            return Task.FromResult(OperationResult<CiBuilds>.Fail(Unavailable));
+
+        return jenkins.UseAsync(server, async api =>
         {
             var urls = Urls(repo);
-            var result = await api.GetBuildsAsync(name, urls, ct, statusOnly);
+            var result = await api.GetBuildsAsync(project.FullName, urls, ct, statusOnly);
             if (statusOnly || result.Value is not { } data) return result;
 
             // A checkout can include externals from unrelated repositories with their own revision numbers.
@@ -142,26 +170,29 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
                 Revisions = build.Revisions.Where(r => urls.Contains(r.Module)).DistinctBy(r => r.Revision).ToArray()
             });
             return OperationResult<CiBuilds>.Ok(data with { Builds = builds.ToArray() });
-        }, name);
+        });
+    }
 
     public Task<OperationResult<string>> ScanAsync(Guid actor, string repoName, Guid serverId, string name, CancellationToken ct) =>
         WithServer(actor, repoName, serverId, async (repo, server, api) =>
         {
+            var project = FindLink(repo, serverId, name);
+            if (project == null) return OperationResult<string>.Fail(Unavailable);
             // Never send /build to a regular job, even if someone replaced a linked multibranch project.
-            var builds = await api.GetBuildsAsync(name, Urls(repo), ct);
+            var builds = await api.GetBuildsAsync(project.FullName, Urls(repo), ct);
             if (builds.Value?.CanScan != true)
                 return OperationResult<string>.Fail(builds.Error ?? "Only active Multibranch Pipelines support scanning.");
             var state = store.Read();
-            var current = Find(state, actor, repoName);
-            if (current == null || current.Id != repo.Id || !Linked(current, serverId, name) || !state.Settings.JenkinsServers.Contains(server))
+            var current = FindManaged(state, actor, repoName);
+            if (current == null || current.Id != repo.Id || !current.CiProjects.Contains(project) || !state.Settings.JenkinsServers.Contains(server))
                 return OperationResult<string>.Fail(Unavailable);
-            var result = await api.ScanAsync(name, ct);
+            var result = await api.ScanAsync(project.FullName, ct);
             return result.Success ? OperationResult<string>.Ok("Jenkins accepted the scan.") : result;
-        }, name);
+        });
 
     public OperationResult Unlink(Guid actor, string repoName, Guid serverId, string name)
     {
-        var repo = Find(store.Read(), actor, repoName);
+        var repo = FindManaged(store.Read(), actor, repoName);
         return repo != null && Save(actor, repo.Id, new(serverId, name), "jenkins.unlink")
             ? OperationResult.Ok() : OperationResult.Fail(Unavailable);
     }
@@ -173,16 +204,20 @@ public sealed partial class RepositoryCiService(IPortalStore store, SettingsServ
         {
             var state = store.Read();
             var repo = state.Repositories.FirstOrDefault(r => r.Id == repoId && r.IsAvailable);
+            if (repo == null || !RepositoryManagementEvaluator.CanManageRepositoryCi(state, actor, repoId)) return false;
             var remove = action == "jenkins.unlink";
-            if (repo == null || !RepositoryManagementEvaluator.CanManageRepositoryCi(state, actor, repoId) ||
-                Linked(repo, project.ServerId, project.FullName) != remove ||
-                !remove && (server == null || !state.Settings.JenkinsServers.Contains(server))) return false;
-
+            var existing = FindLink(repo, project.ServerId, project.FullName);
             var links = repo.CiProjects.ToList();
             if (remove)
-                links.RemoveAll(p => p.ServerId == project.ServerId && p.FullName.Equals(project.FullName, StringComparison.OrdinalIgnoreCase));
+            {
+                if (existing == null) return false;
+                links.Remove(existing);
+            }
             else
+            {
+                if (existing != null || server == null || !state.Settings.JenkinsServers.Contains(server)) return false;
                 links.Add(project);
+            }
             store.Write(state with
             {
                 Repositories = state.Repositories.Select(r => r.Id == repo.Id ? r with { CiProjects = links } : r).ToList(),

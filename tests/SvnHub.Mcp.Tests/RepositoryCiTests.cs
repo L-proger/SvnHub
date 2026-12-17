@@ -44,6 +44,79 @@ public sealed class RepositoryCiTests : IDisposable
         ci = new(store, new SettingsService(store, options, null!), connections);
     }
 
+    [Theory]
+    [InlineData(PortalUserRoles.RepoRead)]
+    [InlineData(PortalUserRoles.RepoWrite)]
+    [InlineData(PortalUserRoles.RepoRead | PortalUserRoles.RepoCi)]
+    [InlineData(PortalUserRoles.RepoWrite | PortalUserRoles.RepoAdmin)]
+    public async Task ReadersCanOnlyViewLinkedBuildsAndArtifacts(PortalUserRoles roles)
+    {
+        var state = store.Read();
+        state.Users[1] = state.Users[1] with { Roles = roles };
+        store.Write(state);
+        var access = new AccessService(store);
+        var principal = SvnHubClaims.CreatePrincipal(state.Users[1], "test");
+        var navigation = access.GetRepositoryNavigation(principal, Repo);
+        Assert.True(navigation.CanViewCi);
+        Assert.False(navigation.HasCiProjects);
+        Assert.Empty(ci.Get(other, Repo)!.Servers);
+
+        var unrelated = connections.Save(owner, null, "https://other.example.test/", "svc", "token").Value;
+        Assert.True((await ci.CreateAsync(owner, Repo, server, pipeline, default)).Success);
+        handler.Requests.Clear();
+        var repo = ci.Get(other, Repo)!;
+        Assert.False(repo.CanManage);
+        Assert.Equal(roles.HasFlag(PortalUserRoles.RepoAdmin), repo.CanOpenSettings);
+        Assert.Equal(new CiServer(server, Base), Assert.Single(repo.Servers));
+        Assert.True(access.GetRepositoryNavigation(principal, Repo).HasCiProjects);
+        var status = await ci.BuildsAsync(other, Repo, server, pipeline.FullName, default, statusOnly: true);
+        Assert.Equal(CiStatus.Success, Assert.Single(status.Value!.Builds).Status);
+        var builds = await ci.BuildsAsync(other, Repo, server, pipeline.FullName, default);
+        Assert.NotNull(Assert.Single(builds.Value!.Builds).Artifacts);
+        Assert.All(handler.Requests, request => Assert.StartsWith("GET ", request));
+
+        handler.Requests.Clear();
+        Assert.False((await ci.BuildsAsync(other, Repo, unrelated, pipeline.FullName, default)).Success);
+        Assert.False((await ci.BuildsAsync(other, Repo, server, "Other", default, statusOnly: true)).Success);
+        Assert.False((await ci.BrowseAsync(other, Repo, server, "", default)).Success);
+        Assert.False((await ci.TemplateAsync(other, Repo, server, "Job", default)).Success);
+        Assert.False((await ci.SvnCredentialsAsync(other, Repo, server, "", default)).Success);
+        Assert.False((await ci.LinkAsync(other, Repo, server, "Other", default)).Success);
+        Assert.False((await ci.CreateAsync(other, Repo, server, pipeline with { Name = "Other" }, default)).Success);
+        Assert.False((await ci.ScanAsync(other, Repo, server, pipeline.FullName, default)).Success);
+        Assert.False(ci.Unlink(other, Repo, server, pipeline.FullName).Success);
+        Assert.Single(ci.Get(owner, Repo)!.Projects);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task CiRequiresRootReadAndRechecksGroupGrantsForEachRequest()
+    {
+        Assert.True((await ci.CreateAsync(owner, Repo, server, pipeline, default)).Success);
+        handler.Requests.Clear();
+        var state = store.Read();
+        var repoId = state.Repositories[0].Id;
+        var group = Guid.NewGuid();
+        state.GroupMembers.Add(new(group, other));
+        state.PermissionRules.Add(new(Guid.NewGuid(), repoId, "/", SubjectType.Group, group, AccessLevel.Read, DateTimeOffset.UtcNow));
+        store.Write(state);
+        var access = new AccessService(store);
+        var principal = SvnHubClaims.CreatePrincipal(state.Users[1], "test");
+        Assert.True(access.GetRepositoryNavigation(principal, Repo).HasCiProjects);
+        Assert.False(ci.Get(other, Repo)!.CanManage);
+
+        state.PermissionRules[0] = state.PermissionRules[0] with { Path = "/trunk" };
+        store.Write(state);
+        Assert.Equal(AccessLevel.Read, access.GetAccess(other, repoId, "/trunk"));
+        var navigation = access.GetRepositoryNavigation(principal, Repo);
+        Assert.False(navigation.CanViewCi);
+        Assert.False(navigation.HasCiProjects);
+        Assert.Null(ci.Get(other, Repo));
+        Assert.False((await ci.BuildsAsync(other, Repo, server, pipeline.FullName, default)).Success);
+        Assert.False((await ci.BuildsAsync(other, Repo, server, pipeline.FullName, default, statusOnly: true)).Success);
+        Assert.Empty(handler.Requests);
+    }
+
     [Fact]
     public async Task CiGrantWorksOnlyOnAdministeredRepositoriesAndDoesNotGrantConnectionManagement()
     {
@@ -66,7 +139,10 @@ public sealed class RepositoryCiTests : IDisposable
         Assert.False(connections.Remove(other, server).Success);
         Assert.Empty(handler.Requests);
 
-        Assert.Equal(new CiServer(server, Base), Assert.Single(ci.Get(other, Repo)!.Servers));
+        var managed = ci.Get(other, Repo)!;
+        Assert.True(managed.CanManage);
+        Assert.True(managed.CanOpenSettings);
+        Assert.Equal(new CiServer(server, Base), Assert.Single(managed.Servers));
         Assert.True((await ci.CreateAsync(other, Repo, server, pipeline, default)).Success);
         Assert.True((await ci.BuildsAsync(other, Repo, server, pipeline.FullName, default)).Success);
         Assert.True((await ci.ScanAsync(other, Repo, server, pipeline.FullName, default)).Success);

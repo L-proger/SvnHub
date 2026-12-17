@@ -6,7 +6,7 @@
     var parts = Model.Path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     var isRoot = parts.Length == 0 && Model.Section == RepositorySection.Files;
     var repositoryIcon = FileIcons.GetRepositoryIconHref();
-    var (readableRoot, hasCiProjects) = Access.GetRepositoryNavigation(User, Model.RepositoryName);
+    var (readableRoot, canViewCi, hasCiProjects) = Access.GetRepositoryNavigation(User, Model.RepositoryName);
     string? Current(RepositorySection section) => Model.Section == section ? "location" : null;
 }
 
@@ -87,7 +87,7 @@
     {
         <span class="repo-section-files" aria-current="location">Files</span>
     }
-    @if (Model.CanOpenSettings && User.IsInRole(SvnHub.Domain.PortalUserRoleExtensions.RepoCiClaim))
+    @if (canViewCi)
     {
         <a class="repo-section-ci" asp-page="/Repos/Ci" asp-route-repoName="@Model.RepositoryName"
            aria-current="@Current(RepositorySection.Ci)">
