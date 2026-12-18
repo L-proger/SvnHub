@@ -8,7 +8,7 @@
     var selectionUrl = Model.LinkedView ? null : Url.Page("/Repos/File", new { repoName = Model.RepoName,
         path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision, document = Model.ActiveProjectDocument?.DocumentPath });
 }
-<section class="altium-preview" aria-label="@Model.AltiumPreviewLabel" data-altium-preview data-index-url="@indexUrl" data-selection-url="@selectionUrl">
+<section class="altium-preview" aria-label="@Model.AltiumPreviewLabel" data-expandable data-altium-preview data-index-url="@indexUrl" data-selection-url="@selectionUrl">
     <div class="altium-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap">
         @if (Model.IsAltiumProjectDocument && !Model.LinkedView)
         {
@@ -65,7 +65,7 @@
             <button type="button" class="btn btn-sm repo-view-tool" data-altium-reset>Reset view</button>
             @if (!Model.LinkedView)
             {
-                <button type="button" class="btn btn-sm repo-view-tool" data-altium-expand hidden>Expand view</button>
+                <partial name="Shared/_ExpandView" />
             }
         </div>
     </div>

@@ -16,7 +16,13 @@
             name = f.Name,
             kind = f.Kind,
             sizeLabel = f.SizeLabel,
-            url = Url.Page("/Repos/Raw", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(f.Path), rev = Model.ViewRevision }, null),
+            url = Url.Page("/Repos/Raw", null, new
+            {
+                repoName = Model.RepoName,
+                path = RepositoryPath.ToRouteValue(f.Path),
+                rev = Model.Revision,
+                solidWorksPreview = ModelPreviewFileClassifier.IsSolidWorksPath(f.Path) ? "true" : null,
+            }, null),
         })
         .ToArray();
     var dxfPreviewUrl = Url.Page("/Repos/Raw", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision }, null);
@@ -35,6 +41,13 @@ else if (Model.IsImage)
              alt="@Model.Path"
              src="@Url.Page("/Repos/Raw", null, new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.ViewRevision }, null)" />
     </div>
+}
+else if (Model.IsHtmlPreview)
+{
+    var url = Url.Page("/Repos/Raw", new { repoName = Model.RepoName, path = RepositoryPath.ToRouteValue(Model.Path), rev = Model.Revision });
+    <iframe class="file-html-preview" title="@System.IO.Path.GetFileName(Model.Path)"
+            sandbox="allow-scripts" referrerpolicy="no-referrer" data-html-preview="@url" hidden></iframe>
+    <noscript><a href="@url">Open HTML document</a></noscript>
 }
 else if (Model.IsPdf)
 {
@@ -85,6 +98,7 @@ else if (Model.IsGerberPreview)
 }
 else if (Model.IsModelPreview)
 {
+    var isSolidWorks = Model.ModelPreviewFiles.Count == 1 && ModelPreviewFileClassifier.IsSolidWorksPath(Model.ModelPreviewFiles[0].Path);
     <div class="model-preview" data-model-preview>
         <div class="model-preview-toolbar d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
             <div>
@@ -93,18 +107,84 @@ else if (Model.IsModelPreview)
                 {
                     var file = Model.ModelPreviewFiles[0];
                     <div class="text-muted small">@file.Name <span class="mx-1">|</span> @file.Kind <span class="mx-1">|</span> @file.SizeLabel</div>
+                    @if (isSolidWorks)
+                    {
+                        <div class="text-muted small">Saved graphics may be incomplete or out of date.</div>
+                    }
                 }
                 else
                 {
                     <div class="text-muted small">@Model.ModelPreviewFiles.Count model files/assets used for preview</div>
                 }
             </div>
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-model-reset>Reset view</button>
+            <div class="d-flex align-items-center gap-2">
+                @if (isSolidWorks)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-model-slice
+                            aria-expanded="false" aria-controls="model-slice-panel" hidden>Slice</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-model-edges
+                            aria-pressed="false" title="Show model edges and silhouettes" hidden>Edges</button>
+                }
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-model-reset>Reset view</button>
+            </div>
         </div>
+        @if (isSolidWorks)
+        {
+            <div class="model-slice-panel small mb-3" id="model-slice-panel" hidden>
+                <div class="btn-group btn-group-sm" role="group" aria-label="Slice axis">
+                    @foreach (var axis in new[] { "X", "Y", "Z" })
+                    {
+                        <input type="radio" class="btn-check" name="slice-axis" id="slice-axis-@axis"
+                               value="@axis.ToLowerInvariant()" checked="@(axis == "Z")" />
+                        <label class="btn btn-outline-secondary" for="slice-axis-@axis">@axis</label>
+                    }
+                </div>
+                <div class="model-slice-position">
+                    <input type="range" class="form-range" data-slice-position aria-label="Slice offset from model centre"
+                           min="-1000" max="1000" value="0" />
+                    <output data-slice-value title="Offset from model centre"></output>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                    <label class="d-flex align-items-center gap-2" title="Fill sections of closed solids">
+                        <input type="checkbox" class="form-check-input mt-0" data-slice-fill checked /> Fill
+                    </label>
+                    <div class="btn-group btn-group-sm">
+                        <button type="button" class="btn btn-outline-secondary" data-slice-flip aria-pressed="false"
+                                title="Reverse the visible side">Flip</button>
+                        <button type="button" class="btn btn-outline-secondary" data-slice-center>Center</button>
+                    </div>
+                </div>
+            </div>
+        }
         <div class="model-preview-status alert alert-secondary mb-3" data-model-status>
             Loading model preview...
         </div>
-        <div class="model-preview-stage" data-model-stage></div>
+        <div class="position-relative">
+            <div class="model-preview-stage" data-model-stage></div>
+            @if (isSolidWorks)
+            {
+                <aside class="model-parts small" data-model-parts aria-label="Model objects" hidden>
+                    <button type="button" class="model-parts-toggle" data-parts-toggle aria-expanded="false"
+                            aria-controls="model-parts-list" title="Toggle object tree">
+                        <span class="model-parts-icon" aria-hidden="true"></span>
+                        <strong>@(Model.ModelPreviewFiles[0].Name.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? "Parts" : "Bodies")</strong>
+                        <span class="text-muted" data-parts-count></span>
+                    </button>
+                    <div id="model-parts-list" hidden>
+                        <input type="search" class="form-control form-control-sm" data-parts-filter
+                               placeholder="Find in tree" aria-label="Find in tree" hidden />
+                        <div class="model-parts-rows" data-parts-rows></div>
+                    </div>
+                </aside>
+                <div class="model-part-actions small" data-part-actions hidden>
+                    <strong class="text-truncate" data-part-name aria-live="polite"></strong>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-part-hide>Hide</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-part-isolate>Isolate</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-part-restore>Show all</button>
+                    <button type="button" class="btn-close" data-part-clear aria-label="Clear selection" title="Clear selection (Esc)"></button>
+                </div>
+            }
+        </div>
         @if (Model.ModelPreviewFiles.Count > 1)
         {
             <div class="model-preview-files mt-3">
@@ -248,7 +328,7 @@ else
     <div class="code-with-lines" data-source-revision="@Model.Revision">
         <pre class="code-ln" aria-hidden="true">@Model.LineNumbers</pre>
         <div class="code-src">
-            <pre class="mb-0"><code class="language-@Model.Language">@Model.Contents</code></pre>
+            <pre class="mb-0"><code id="copySrc" class="language-@Model.Language">@Model.Contents</code></pre>
         </div>
     </div>
 }

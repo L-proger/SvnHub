@@ -79,6 +79,8 @@ public sealed class FileModel : PageModel
     public string MarkdownHtml { get; private set; } = "";
     public bool IsImage { get; private set; }
     public bool IsPdf { get; private set; }
+    public bool IsHtmlPreview { get; private set; }
+    public bool IsSource { get; private set; }
     public bool IsGerberPreview { get; private set; }
     public bool IsModelPreview { get; private set; }
     public bool IsAltiumPreview { get; private set; }
@@ -114,17 +116,10 @@ public sealed class FileModel : PageModel
     public bool CanCopyContent =>
         Error is null &&
         PreviewUnavailableMessage is null &&
-        !IsImage &&
-        !IsPdf &&
-        !IsGerberPreview &&
-        !IsModelPreview &&
-        !IsAltiumPreview &&
-        !IsDxfPreview &&
-        !IsSpreadsheetPreview &&
-        !IsInteractiveBomPreview &&
         (IsMarkdown || LineCount is not null);
 
-    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken, string? document = null, bool linked = false)
+    public async Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken,
+        string? document = null, bool linked = false, bool source = false)
     {
         RepoName = repoName;
         if (string.IsNullOrWhiteSpace(path))
@@ -140,6 +135,8 @@ public sealed class FileModel : PageModel
         IsAltiumProjectDocument = AltiumPreviewFileClassifier.IsProjectPath(Path);
         IsImage = RepositoryFileClassifier.IsImagePath(Path);
         var isPdfPath = RepositoryFileClassifier.IsPdfPath(Path);
+        var isHtmlPath = RepositoryFileClassifier.IsHtmlPath(Path);
+        IsSource = isHtmlPath && source;
         ImageContentType = RepositoryFileClassifier.GetContentTypeOrDefault(Path);
 
         var userId = AccessService.GetUserIdFromClaimsPrincipal(User);
@@ -324,6 +321,12 @@ public sealed class FileModel : PageModel
             if (RepositoryFileClassifier.LooksBinary(sniffBytes))
             {
                 PreviewUnavailableMessage = "No preview is available because this file appears to be binary.";
+                return Page();
+            }
+
+            if (isHtmlPath && !IsSource)
+            {
+                IsHtmlPreview = true;
                 return Page();
             }
 

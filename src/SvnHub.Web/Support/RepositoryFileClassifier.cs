@@ -122,6 +122,9 @@ public static class RepositoryFileClassifier
     public static bool IsPdfPath(string path) =>
         string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
 
+    public static bool IsHtmlPath(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".html" or ".htm";
+
     public static bool IsDxfPath(string path) =>
         string.Equals(Path.GetExtension(path), ".dxf", StringComparison.OrdinalIgnoreCase);
 

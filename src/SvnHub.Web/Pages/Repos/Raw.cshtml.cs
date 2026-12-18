@@ -15,12 +15,13 @@ public sealed class RawModel : PageModel
         _files = files;
     }
 
-    public Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken)
+    public Task<IActionResult> OnGetAsync(string repoName, string? path, long? rev, CancellationToken cancellationToken,
+        bool solidWorksPreview = false)
     {
         if (Request.Query.TryGetValue("ticket", out var ticket))
             return _files.ServeDownloadAsync(Response, repoName, path, rev, ticket.ToString(), cancellationToken);
         if (User.Identity?.IsAuthenticated != true)
             return Task.FromResult<IActionResult>(Challenge());
-        return _files.ServeRawAsync(User, Response, repoName, path, rev, cancellationToken);
+        return _files.ServeRawAsync(User, Response, repoName, path, rev, cancellationToken, solidWorksPreview);
     }
 }

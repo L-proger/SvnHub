@@ -8,7 +8,12 @@
 }
 <nav class="repo-view-nav" aria-label="Object views">
     <a asp-page="@contentPage" asp-route-repoName="@Model.RepositoryName" asp-route-path="@RepositoryPath.ToRouteValue(Model.Path)"
-       asp-route-rev="@Model.Revision" asp-route-document="@document" aria-current="@(page == contentPage ? "page" : null)">@(Model.IsDirectory ? "Files" : "Preview")</a>
+       asp-route-rev="@Model.Revision" asp-route-document="@document" aria-current="@(page == contentPage && !Model.IsSource ? "page" : null)">@(Model.IsDirectory ? "Files" : "Preview")</a>
+    @if (!Model.IsDirectory && RepositoryFileClassifier.IsHtmlPath(Model.Path))
+    {
+        <a asp-page="/Repos/File" asp-route-repoName="@Model.RepositoryName" asp-route-path="@RepositoryPath.ToRouteValue(Model.Path)"
+           asp-route-rev="@Model.Revision" asp-route-source="true" aria-current="@(Model.IsSource ? "page" : null)" data-source-link>Source</a>
+    }
     <a asp-page="/Repos/History" asp-route-repoName="@Model.RepositoryName" asp-route-path="@Model.Path" asp-route-rev="@Model.Revision"
        asp-route-document="@document" aria-current="@(inHistory ? "page" : null)">History</a>
     @if (inChanges)

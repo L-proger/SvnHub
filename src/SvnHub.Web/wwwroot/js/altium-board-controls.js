@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { OrbitControls } from '../lib/three/OrbitControls.js';
+import { InspectionControls } from './inspection-controls.js';
 
 // Camera-space depth range of a static PCB assembly. Refine the near limit
 // with cached object bounds when the enclosing box extends behind the eye.
@@ -64,17 +64,8 @@ export function fitBoardClipPlanes(camera, bounds, parts) {
     camera.updateProjectionMatrix();
 }
 
-export class BoardControls extends OrbitControls {
-    #listeners = new AbortController();
-    #focusAt;
-    #forward = new THREE.Vector3();
-    inspectionPoint = null;
-
+export class BoardControls extends InspectionControls {
     constructor(camera, canvas, boardBody, components, board) {
-        super(camera, canvas);
-        this.mouseButtons.LEFT = THREE.MOUSE.PAN;
-        this.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
-
         const ray = new THREE.Raycaster();
         const pointer = new THREE.Vector2();
         const setRay = (x, y) => {
@@ -87,12 +78,12 @@ export class BoardControls extends OrbitControls {
         const firstHit = () => (components.visible
             ? ray.intersectObjects(withComponents, true)
             : ray.intersectObject(boardBody, true)).find(hit => hit.object.visible);
-        this.pick = event => {
+        const pick = event => {
             setRay(event.clientX, event.clientY);
             return firstHit();
         };
         const face = new THREE.Plane(new THREE.Vector3(0, 0, 1));
-        this.#focusAt = (x, y) => {
+        const focusAt = (x, y) => {
             setRay(x, y);
             // The entry plane supplies a stable inspection depth even through an open drill.
             const top = camera.position.z >= board.thickness;
@@ -108,75 +99,7 @@ export class BoardControls extends OrbitControls {
             }
             return firstHit()?.point;
         };
-
-        let pivot;
-        const localOffset = new THREE.Vector3();
-        const inverseRotation = new THREE.Quaternion();
-        const correction = new THREE.Vector3();
-        canvas.addEventListener('pointerdown', event => {
-            if (!event.isPrimary) {
-                pivot = null;
-                return;
-            }
-            if (event.button === 1) return;
-            const modified = event.ctrlKey || event.metaKey || event.shiftKey;
-            const rotating = event.pointerType === 'touch' || (modified ? event.button === 0 : event.button === 2);
-            pivot = rotating ? this.#focusAt(event.clientX, event.clientY) : null;
-            this.inspectionPoint = pivot;
-            if (pivot) {
-                const depth = this.#depth(pivot);
-                this.target.copy(camera.position).addScaledVector(this.#forward, Math.max(this.minDistance, depth));
-                localOffset.subVectors(pivot, this.target)
-                    .applyQuaternion(inverseRotation.copy(camera.quaternion).invert());
-            }
-        }, { signal: this.#listeners.signal });
-
-        this.addEventListener('change', () => {
-            if (!pivot || this._pointers.length > 1) return;
-            // OrbitControls rotates around its look-at target. Translate the whole
-            // camera rig so the picked point keeps its original camera-space offset.
-            correction.copy(localOffset).applyQuaternion(camera.quaternion).negate().add(pivot).sub(this.target);
-            this.target.add(correction);
-            camera.position.add(correction);
-        });
-        this.addEventListener('end', () => { pivot = null; });
-    }
-
-    #depth(point) {
-        this.object.getWorldDirection(this.#forward);
-        return new THREE.Vector3().subVectors(point, this.object.position).dot(this.#forward);
-    }
-
-    // OrbitControls supplies the wheel/drag/pinch scale. Apply it about the point
-    // being inspected; the orbit target is only a rotation/navigation aid.
-    _updateZoomParameters(x, y) {
-        const touch = this._pointers.length > 1;
-        const point = this.#focusAt(touch ? x - window.scrollX : x, touch ? y - window.scrollY : y);
-        this.inspectionPoint = point ?? null;
-    }
-
-    _handleMouseDownDolly(event) {
-        this._dollyStart.set(event.clientX, event.clientY);
-        this._updateZoomParameters(event.clientX, event.clientY);
-    }
-
-    update(deltaTime) {
-        if (this._scale !== 1 && this.inspectionPoint) {
-            const depth = this.#depth(this.inspectionPoint);
-            if (depth > 0) {
-                const next = THREE.MathUtils.clamp(depth * this._scale,
-                    Math.min(depth, this.minDistance), Math.max(depth, this.maxDistance));
-                this.object.position.lerp(this.inspectionPoint, 1 - next / depth);
-                this.target.copy(this.object.position).addScaledVector(this.#forward,
-                    THREE.MathUtils.clamp(next, this.minDistance, this.maxDistance));
-                this._scale = 1;
-            }
-        }
-        return super.update(deltaTime);
-    }
-
-    dispose() {
-        this.#listeners.abort();
-        super.dispose();
+        super(camera, canvas, focusAt);
+        this.pick = pick;
     }
 }

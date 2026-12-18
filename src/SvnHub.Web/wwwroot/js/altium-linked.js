@@ -48,14 +48,6 @@ async function openInspector(root) {
     const urls = new Map(Array.from(select?.options ?? [], o => [o.dataset.path, new URL(o.value, document.baseURI).href]));
     if (select?.value) schFrame.src = urls.get(select.selectedOptions[0].dataset.path);
     boardSelect?.addEventListener('change', e => location.assign(e.target.value));
-    const expand = find('[data-linked-expand]');
-    if (expand) {
-        expand.hidden = !document.fullscreenEnabled;
-        expand.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()).catch(() => expand.focus());
-        document.addEventListener('fullscreenchange', () => {
-            expand.textContent = document.fullscreenElement === root ? 'Exit full screen' : 'Expand view';
-        });
-    }
 
     const response = await fetch(root.dataset.indexUrl);
     if (!response.ok) throw new Error('HTTP ' + response.status);

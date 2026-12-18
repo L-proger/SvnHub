@@ -24,6 +24,99 @@ namespace SvnHub.Mcp.Tests;
 public sealed class RawDownloadTests : RepositoryFixture
 {
     [Fact]
+    public async Task SolidWorksPreviewUsesOnlyTheGraphicsFromTheReadableRevision()
+    {
+        static byte[] Entry(string name, byte[] value)
+        {
+            using var stream = new MemoryStream();
+            using (var gzip = new GZipStream(stream, CompressionLevel.Fastest))
+                gzip.Write(value);
+            var bytes = stream.ToArray();
+            var body = bytes[10..^8];
+            return [
+                20, 0, 6, 0, 8, 0, 0, 0, 0, 0,
+                .. bytes[^8..^4], .. BitConverter.GetBytes(body.Length), .. bytes[^4..],
+                .. BitConverter.GetBytes(name.Length), .. name.Select(c => (byte)((c << 4) | (c >> 4))),
+                .. body
+            ];
+        }
+
+        static string Unpack(byte[] data, int offset, int size)
+        {
+            using var input = new MemoryStream(data, offset, size);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            using var text = new StreamReader(gzip);
+            return text.ReadToEnd();
+        }
+
+        const string path = "camera.SldAsm";
+        Assert.True(ModelPreviewFileClassifier.IsStandaloneModelPath(path));
+        Assert.True(ModelPreviewFileClassifier.IsImportableModelPath("lens.SLDPRT"));
+        var writer = new SvnRepositoryWriter();
+        await new SvnRepositoryProvisioner(writer).CreateAsync(Repo.LocalPath, false);
+        byte[] content = [
+            .. Entry("swXmlContents/COMPINSTANCETREE", "<assembly/>"u8.ToArray()),
+            .. Entry("Contents/DisplayLists", "graphics"u8.ToArray()),
+            .. Entry("Other", "unrelated"u8.ToArray())
+        ];
+        await writer.UploadAsync(Repo.LocalPath, [], [new(path, content)], "r1");
+        await writer.EditAsync(Repo.LocalPath, path, path, content[..^100], [], "r2");
+        await using var app = await StartServerAsync();
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(app.Urls.Single())
+        };
+        var raw = $"/portal/repos/{Repo.Name}/raw/{path}";
+        var url = raw + "?solidWorksPreview=true";
+        Assert.Equal(HttpStatusCode.Redirect, (await client.GetAsync(url)).StatusCode);
+        client.DefaultRequestHeaders.Add("Cookie", CreateSessionCookie(app));
+        Assert.Equal(content, await client.GetByteArrayAsync(raw + "?rev=1"));
+        var payload = await client.GetByteArrayAsync(url + "&rev=1");
+        var length = BitConverter.ToInt32(payload);
+        Assert.Equal("<assembly/>", Unpack(payload, 4, length));
+        Assert.Equal("graphics", Unpack(payload, 4 + length, payload.Length - 4 - length));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync(url)).StatusCode);
+        Options.MaxPreviewBytes = 64;
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.GetAsync(url + "&rev=1")).StatusCode);
+        State.PermissionRules.Clear();
+        Assert.Equal(HttpStatusCode.Redirect, (await client.GetAsync(url + "&rev=1")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("report (1).html")]
+    [InlineData("report.HTM")]
+    public async Task RawHtmlIsSandboxedAndReturnsTheEntireSelectedRevision(string path)
+    {
+        var writer = new SvnRepositoryWriter();
+        await new SvnRepositoryProvisioner(writer).CreateAsync(Repo.LocalPath, false);
+        var html = "<p>" + new string('x', 1_000_000) + "</p><script>document.title = 'ok'</script>";
+        await writer.UploadAsync(Repo.LocalPath, [], [new(path, System.Text.Encoding.UTF8.GetBytes(html))], "r1");
+        await writer.EditAsync(Repo.LocalPath, path, path, "<p>changed</p>"u8.ToArray(), [], "r2");
+
+        await using var app = await StartServerAsync();
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(app.Urls.Single())
+        };
+        client.DefaultRequestHeaders.Add("Cookie", CreateSessionCookie(app));
+        var url = $"/portal/repos/{Repo.Name}/raw/{Uri.EscapeDataString(path)}?rev=1";
+        using var response = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        var policy = Assert.Single(response.Headers.GetValues("Content-Security-Policy"));
+        Assert.Contains("sandbox allow-scripts;", policy);
+        Assert.DoesNotContain("allow-same-origin", policy);
+        Assert.Contains("default-src 'none'", policy);
+        Assert.Contains("frame-ancestors 'self'", policy);
+        Assert.Equal(html, await response.Content.ReadAsStringAsync());
+
+        State.PermissionRules.Clear();
+        using var denied = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Redirect, denied.StatusCode);
+        Assert.EndsWith("/AccessDenied", denied.Headers.Location?.AbsolutePath);
+    }
+
+    [Fact]
     public async Task DownloadLinkUsesExistingRawRouteAndChecksScopeAtRedemption()
     {
         var writer = new SvnRepositoryWriter();

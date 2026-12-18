@@ -3,21 +3,10 @@
 @{
     ViewData["Title"] = $"{Model.RepoName} - {Model.Path}";
     var isAltiumWorkspace = Model.IsAltiumProjectDocument || Model.IsAltiumPreview;
-    var lineCount = !Model.IsImage &&
-        !Model.IsPdf &&
-        !Model.IsGerberPreview &&
-        !Model.IsModelPreview &&
-        !Model.IsAltiumPreview &&
-        !Model.IsDxfPreview &&
-        !Model.IsSpreadsheetPreview &&
-        !Model.IsInteractiveBomPreview &&
-        !Model.IsMarkdown
-            ? Model.LineCount
-            : null;
 
     var fileActions = new List<RepositoryObjectActionModel>();
     var moreActions = new List<RepositoryObjectActionModel>();
-    if (Model.CanCopyContent || AltiumPreviewFileClassifier.GetKind(Model.Path) == AltiumPreviewKind.PcbDocument)
+    if (Model.CanCopyContent || Model.IsHtmlPreview || AltiumPreviewFileClassifier.GetKind(Model.Path) == AltiumPreviewKind.PcbDocument)
     {
         fileActions.Add(new RepositoryObjectActionModel(
             "Compare…", Href: Url.Page("/Repos/Compare", new { repoName = Model.RepoName, afterPath = Model.Path, afterRev = Model.Revision })));
@@ -100,14 +89,15 @@ else
     <div class="repo-object-layout mt-3 @(Model.Labels.Count > 0 || Model.IncomingReferenceCount > 0 ? "has-context" : "")">
         <div class="repo-object-main @(isAltiumWorkspace ? "altium-workspace" : null)">
             @await Html.PartialAsync("Shared/_RepositoryObjectCard", new RepositoryObjectCardModel(
-                new FilePreviewTitleModel(Model.Path, Model.FileSizeLabel, lineCount)
+                new FilePreviewTitleModel(Model.Path, Model.FileSizeLabel, Model.LineCount)
                     .ToRepositoryObjectTitle(isPageHeading: !Model.IsAltiumProjectDocument),
                 fileActions,
                 "Shared/_RepositoryFilePreviewBody",
                 Model,
-                WrapBodyInCardBody: true,
+                WrapBodyInCardBody: !Model.IsHtmlPreview,
                 CopyMessageElementId: "copyMsg",
-                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, false, Model.ViewRevision)))
+                Navigation: new RepositoryObjectNavigation(Model.RepoName, Model.Path, false, Model.ViewRevision, Model.IsSource),
+                ActionsPrefixPartialName: Model.IsHtmlPreview ? "Shared/_ExpandView" : null))
             @await Html.PartialAsync("Shared/_RepositoryDeleteModal", Model.Branches != null)
 
             @if (Model.IsTruncated)
@@ -125,13 +115,17 @@ else
     </div>
 }
 
-@if (Model.CanCopyContent)
+@if (Model.IsMarkdown && Model.CanCopyContent)
 {
     <textarea id="copySrc" class="sp-copy-source">@Model.Contents</textarea>
 }
 
 @section Head
 {
+    @if (Model.IsHtmlPreview || Model.IsAltiumPreview)
+    {
+        <script src="~/js/file-preview.js" asp-append-version="true" defer></script>
+    }
     @if (Model.IsMarkdown)
     {
         <link rel="stylesheet" href="~/css/markdown.css" asp-append-version="true" />
@@ -144,7 +138,7 @@ else
 
 @section Scripts
 {
-    @if (lineCount.HasValue)
+    @if (Model.LineCount.HasValue)
     {
         <script src="~/js/source-permalink.js" asp-append-version="true"></script>
     }
@@ -157,7 +151,11 @@ else
         <script src="~/lib/tracespace/pcb-stackup.min.js" asp-append-version="true"></script>
         <script src="~/js/gerber-preview.js" asp-append-version="true"></script>
     }
-    @if (Model.IsModelPreview)
+    @if (Model.IsModelPreview && ModelPreviewFileClassifier.IsSolidWorksPath(Model.Path))
+    {
+        <script type="module" src="~/js/solidworks-preview.js" asp-append-version="true"></script>
+    }
+    else if (Model.IsModelPreview)
     {
         <script src="~/lib/online-3d-viewer/o3dv.min.js" asp-append-version="true"></script>
         <script src="~/js/model-preview.js" asp-append-version="true"></script>

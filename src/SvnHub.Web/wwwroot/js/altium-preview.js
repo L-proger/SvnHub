@@ -17,23 +17,6 @@ document.querySelectorAll('[data-altium-preview]').forEach(root => {
         documents.addEventListener('shown.bs.collapse', revealSelection);
     }
 
-    const expandButton = root.querySelector('[data-altium-expand]');
-    if (expandButton && document.fullscreenEnabled) {
-        expandButton.hidden = false;
-        expandButton.addEventListener('click', async () => {
-            try {
-                if (document.fullscreenElement === root) await document.exitFullscreen();
-                else await root.requestFullscreen();
-            } catch {
-                // The browser may revoke fullscreen access or cancel a pending transition.
-                expandButton.focus();
-            }
-        });
-        document.addEventListener('fullscreenchange', () => {
-            expandButton.textContent = document.fullscreenElement === root ? 'Exit full screen' : 'Expand view';
-        });
-    }
-
     let svg = null;
     let svgSide;
     let mode = '2d';

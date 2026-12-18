@@ -4,6 +4,7 @@ using SvnHub.App.Configuration;
 using SvnHub.App.Services;
 using SvnHub.App.System;
 using SvnHub.Domain;
+using SvnHub.Web.Support.Solidworks;
 using System.Globalization;
 using System.Security.Claims;
 
@@ -36,7 +37,8 @@ public sealed class RepositoryFileResponseService
         string repoName,
         string? path,
         long? revision,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool solidWorksPreview = false)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -44,6 +46,8 @@ public sealed class RepositoryFileResponseService
         }
 
         var normalizedPath = RepositoryPath.Normalize(path);
+        if (solidWorksPreview && !ModelPreviewFileClassifier.IsSolidWorksPath(normalizedPath))
+            return new NotFoundResult();
         var userId = AccessService.GetUserIdFromClaimsPrincipal(user);
         if (userId is null)
         {
@@ -84,8 +88,29 @@ public sealed class RepositoryFileResponseService
             return new BadRequestObjectResult(ex.Message);
         }
 
+        if (solidWorksPreview)
+        {
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers.XContentTypeOptions = "nosniff";
+            var graphics = SolidWorksGraphics.Extract(content,
+                normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase));
+            return graphics is null
+                ? new UnprocessableEntityResult()
+                : new FileContentResult(graphics, "application/octet-stream");
+        }
+
         var fileName = Path.GetFileName(normalizedPath);
         var contentType = RepositoryFileClassifier.GetContentTypeOrDefault(fileName);
+        if (contentType.Equals("text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep repository scripts in an opaque origin even when Raw is opened in its own tab.
+            response.Headers.ContentSecurityPolicy =
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                "img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers.XContentTypeOptions = "nosniff";
+            response.Headers["Referrer-Policy"] = "no-referrer";
+        }
         contentType = RepositoryFileClassifier.NormalizeRawTextContentType(fileName, contentType, content);
 
         response.Headers.ETag = HttpEntityTags.WeakRepositoryFileTag(repoName, effectiveRevision, normalizedPath);

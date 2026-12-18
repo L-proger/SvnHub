@@ -63,6 +63,22 @@
   background: var(--sp-surface-2);
 }
 
+.file-html-preview {
+  display: block;
+  width: 100%;
+  height: max(420px, 78vh);
+  border: 0;
+  border-radius: 0 0 var(--bs-card-inner-border-radius) var(--bs-card-inner-border-radius);
+  background: white;
+  color-scheme: light;
+}
+
+.file-viewer:fullscreen .file-html-preview {
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 0;
+}
+
 .gerber-preview-layout {
   display: grid;
   grid-template-columns: minmax(9.5rem, 12rem) minmax(0, 1fr);
@@ -211,6 +227,32 @@
   }
 }
 
+.model-slice-panel:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--sp-surface-2);
+  border: 1px solid var(--bs-border-color);
+  border-radius: 6px;
+}
+
+.model-slice-position {
+  display: flex;
+  flex: 1 1 17rem;
+  min-width: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.model-slice-position output {
+  min-width: 6.5rem;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .model-preview-stage {
   width: 100%;
   height: clamp(420px, 72vh, 860px);
@@ -229,6 +271,157 @@
 .model-preview-stage > div {
   padding: 1rem;
   color: var(--bs-secondary-color);
+}
+
+.model-parts,
+.model-part-actions {
+  position: absolute;
+  left: 0.75rem;
+  max-width: calc(100% - 1.5rem);
+  background: color-mix(in srgb, var(--sp-surface) 96%, transparent);
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 14%);
+}
+
+.model-parts {
+  top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 6rem);
+  overflow: hidden;
+}
+
+.model-parts button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  text-align: left;
+}
+
+.model-parts button:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: -2px;
+}
+
+.model-parts-toggle,
+.model-part-row {
+  display: flex;
+  align-items: center;
+  padding: 0.45rem 0.75rem;
+  gap: 0.5rem;
+}
+
+.model-parts-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+  mask: url('../lib/material-symbols/layers.svg') center / contain no-repeat;
+  background: currentColor;
+}
+
+.model-parts-toggle::after,
+.model-part-expand::before {
+  content: "";
+  display: block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.model-parts-toggle::after {
+  margin: 0 0.2rem 0 auto;
+}
+
+.model-parts-toggle[aria-expanded="true"]::after,
+.model-part-expand[aria-expanded="true"]::before {
+  transform: rotate(45deg) translate(-15%, -15%);
+}
+
+#model-parts-list:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: 17rem;
+  min-height: 0;
+  padding: 0.35rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.model-parts-rows {
+  position: relative;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.model-part-row {
+  padding: 0 0.5rem 0 calc(0.8rem * var(--depth));
+  border-radius: 0.25rem;
+  gap: 0;
+}
+
+.model-part-expand {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 2rem;
+}
+
+.model-part-label {
+  flex: 1;
+  padding: 0.35rem 0.4rem 0.35rem 0;
+}
+
+.model-part-label:first-child {
+  margin-left: 1.5rem;
+}
+
+.model-part-row input {
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.model-part-row.is-hidden {
+  color: var(--bs-secondary-color);
+}
+
+.model-part-row:hover,
+.model-parts-toggle:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.model-part-row.is-selected {
+  background: color-mix(in srgb, var(--bs-primary) 23%, transparent);
+  color: var(--bs-emphasis-color);
+}
+
+.model-part-actions:not([hidden]) {
+  bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0.4rem 0.6rem;
+  gap: 0.4rem;
+}
+
+.model-part-actions strong {
+  margin: 0 0.25rem;
+  max-width: 22rem;
+}
+
+.model-part-actions .btn-close {
+  margin: 0 0.25rem;
+}
+
+@media (max-width: 640px) {
+  .model-parts {
+    max-height: 52%;
+  }
+
+  .model-part-actions strong {
+    width: 100%;
+  }
 }
 
 .model-preview-files {
@@ -369,7 +562,10 @@
   outline-offset: -2px;
 }
 
-.altium-preview-toolbar .btn-group .btn {
+.altium-preview-toolbar .btn-group .btn,
+.model-preview-toolbar .btn[aria-pressed],
+.model-preview-toolbar .btn[aria-expanded],
+.model-slice-panel .btn {
   --bs-btn-active-color: var(--bs-emphasis-color);
   --bs-btn-active-bg: color-mix(in srgb, var(--bs-primary) 48%, var(--sp-surface));
   --bs-btn-active-border-color: var(--bs-primary);

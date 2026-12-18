@@ -22,15 +22,20 @@ public static class ModelPreviewFileClassifier
 
     public static bool IsImportableModelPath(string path)
     {
+        return IsStandaloneModelPath(path) || IsSidecarCapableModelPath(path);
+    }
+
+    public static bool IsSolidWorksPath(string path)
+    {
         var ext = Path.GetExtension(path);
-        return !string.IsNullOrWhiteSpace(ext) &&
-            (StandaloneExtensions.Contains(ext) || SidecarCapableExtensions.Contains(ext));
+        return ext.Equals(".sldprt", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsStandaloneModelPath(string path)
     {
         var ext = Path.GetExtension(path);
-        return !string.IsNullOrWhiteSpace(ext) && StandaloneExtensions.Contains(ext);
+        return StandaloneExtensions.Contains(ext) || IsSolidWorksPath(path);
     }
 
     public static bool IsSidecarCapableModelPath(string path)
@@ -63,6 +68,8 @@ public static class ModelPreviewFileClassifier
             "STP" => "STEP",
             "IGS" => "IGES",
             "BRP" => "BREP",
+            "SLDPRT" => "SOLIDWORKS part",
+            "SLDASM" => "SOLIDWORKS assembly",
             "GLB" => "glTF binary",
             "GLTF" => "glTF",
             "MTL" => "OBJ material",

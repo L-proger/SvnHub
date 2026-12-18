@@ -67,6 +67,17 @@ Read the full Docker guide in `deploy/docker/README.md`.
 file preview, raw, and download responses. Larger files remain available through
 normal SVN checkout/update.
 
+## HTML preview
+
+SvnHub opens `.html` and `.htm` files in **Preview** using the Raw URL for the
+selected revision. **Source** shows the text with line links and the usual
+1,000,000-character limit. **Download** saves the original file.
+
+Preview and Raw run self-contained reports in a browser sandbox. Inline scripts,
+styles and embedded images work. The sandbox blocks access to SvnHub cookies,
+browser storage, external resources and downloads initiated by the report.
+Changes made inside a report are temporary.
+
 ## Application Tokens
 
 SvnHub exposes a read-only integration endpoint at `/mcp`. Users can create
@@ -128,6 +139,16 @@ For **New pipeline** and **Set up SVN**, **Include branches** starts with the [S
 For creation, install [Subversion](https://plugins.jenkins.io/subversion/) and [Pipeline: Multibranch](https://plugins.jenkins.io/workflow-multibranch/) and grant the Jenkins account read, create and build access in the destination folder. Check who can commit build scripts. The controller and agents must be able to reach the displayed checkout URL. For private SVN, use HTTPS and a Jenkins credential with SVN read access available in that folder.
 
 **Refresh** loads the latest build per job or branch. For builds with archived artifacts, **Download ZIP** downloads all files with their folder structure and **Browse in Jenkins** opens the artifact root for that build. Revision links appear when Jenkins reports SVN revisions for this repository. **Scan now** requests a Multibranch scan. **Unlink** removes only the selected association in SvnHub. The Jenkins project, its builds and scheduled triggers remain in place.
+
+## SOLIDWORKS preview
+
+Open a `.SLDPRT` part or `.SLDASM` assembly in **Files**. Left-drag to pan, right-drag over the model to orbit around that point, and scroll to zoom. **Reset view** frames the visible objects.
+
+Click an object in the scene or its name in the **Parts** or **Bodies** tree. Choose **Hide** or **Isolate** for the selection, or use the checkboxes to toggle individual objects and groups. **Show all** restores the initial set of objects. Click the background or press **Esc** to clear the selection. These actions only affect the current preview.
+
+SvnHub reads the saved mesh and appearances from `Contents/DisplayLists` at the selected revision. The preview uses embedded assembly placements and checks component visibility when the most recent configuration is available. It never opens referenced files or rebuilds the CAD model. Saved graphics can be incomplete or out of date. Files without a supported mesh still have their usual download action.
+
+The viewer uses the first stored appearance in each display state map. It approximates the saved surface properties with physically based materials, studio lighting and reflections generated in the browser. External textures and custom shaders are unsupported. If the [reader](src/SvnHub.Web/Support/Solidworks/README.md) encounters unknown appearance data, the preview keeps the mesh and warns that colours may differ.
 
 ## Altium PCB preview
 
